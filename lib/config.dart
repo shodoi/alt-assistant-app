@@ -3,9 +3,8 @@ class AppConfig {
   static const Duration requestTimeout = Duration(seconds: timeoutSeconds);
   static const int maxPromptLength = 1000;
 
-  static const double imageMaxWidth = 1536;
-  static const double imageMaxHeight = 1536;
-  static const int imageQuality = 85;
+  static const int imageMaxDimension = 1536;
+  static const int imageQuality = 80;
 
   static const List<Duration> retryDelays = <Duration>[
     Duration(milliseconds: 500),

@@ -112,6 +112,31 @@ List<MethodCall> _mockImagePickerChannel(File imageFile) {
   return calls;
 }
 
+List<MethodCall> _mockImageNormalizerChannel({
+  Future<Uint8List?> Function(MethodCall call)? handler,
+  List<int> outputBytes = _minimalWebp,
+}) {
+  const normalizerChannel = MethodChannel(
+    'com.example.my_alt_generator/image_normalizer',
+  );
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final calls = <MethodCall>[];
+
+  messenger.setMockMethodCallHandler(normalizerChannel, (call) async {
+    calls.add(call);
+    if (handler != null) {
+      return handler(call);
+    }
+    return Uint8List.fromList(outputBytes);
+  });
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(normalizerChannel, null);
+  });
+
+  return calls;
+}
+
 Future<void> _selectImageSourceAndWait(
   WidgetTester tester,
   String optionLabel,
@@ -132,9 +157,14 @@ Future<void> _selectTestImage(
   List<int> bytes = _transparent1x1Png,
   String filename = 'sample.png',
   bool useBottomIcon = false,
+  bool mockNormalizer = true,
+  List<int> normalizedBytes = _minimalWebp,
 }) async {
   final imageFile = _createTempSampleImage(bytes: bytes, filename: filename);
   _mockImagePickerChannel(imageFile);
+  if (mockNormalizer) {
+    _mockImageNormalizerChannel(outputBytes: normalizedBytes);
+  }
 
   if (useBottomIcon) {
     await tester.tap(find.byIcon(Icons.add_photo_alternate));
@@ -313,8 +343,8 @@ void main() {
     expect(_isUploadRequest(uploadReq), isTrue);
     expect(uploadReq.url.queryParameters['uploadType'], 'media');
     expect(uploadReq.headers['x-goog-api-key'], 'test-key');
-    expect(uploadReq.headers['content-type'], 'image/png');
-    expect(uploadReq.bodyBytes, _transparent1x1Png);
+    expect(uploadReq.headers['content-type'], 'image/webp');
+    expect(uploadReq.bodyBytes, _minimalWebp);
 
     final generateReq = requests[1];
     expect(_isGenerateRequest(generateReq), isTrue);
@@ -327,13 +357,14 @@ void main() {
     expect(find.text('青い空の画像'), findsOneWidget);
   });
 
-  testWidgets('HomePage detects JPEG MIME type from magic bytes on upload',
+  testWidgets(
+      'HomePage normalizes JPEG source image and uploads as image/webp without sending raw JPEG bytes',
       (WidgetTester tester) async {
     http.Request? uploadReq;
     final mockClient = MockClient((request) async {
       if (_isUploadRequest(request)) {
         uploadReq = request;
-        return _filesUploadSuccessResponse(mimeType: 'image/jpeg');
+        return _filesUploadSuccessResponse(mimeType: 'image/webp');
       }
       return _geminiSuccessResponse('JPEG画像の説明');
     });
@@ -348,8 +379,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(uploadReq, isNotNull);
-    expect(uploadReq!.headers['content-type'], 'image/jpeg');
-    expect(uploadReq!.bodyBytes, _minimalJpeg);
+    expect(uploadReq!.headers['content-type'], 'image/webp');
+    expect(uploadReq!.bodyBytes, _minimalWebp);
     expect(find.text('JPEG画像の説明'), findsOneWidget);
   });
 
@@ -968,13 +999,27 @@ void main() {
   });
 
   testWidgets(
-      'HomePage offers gallery and camera in bottom sheet and passes 1536px / quality 85 to image_picker',
+      'HomePage picks raw image without picker resize, normalizes natively to 1536px / WebP quality 80, and uploads as image/webp',
       (WidgetTester tester) async {
     _setMockStorage();
-    final imageFile = _createTempSampleImage();
+    final imageFile = _createTempSampleImage(
+      bytes: _minimalJpeg,
+      filename: 'camera_raw.jpg',
+    );
     final pickerCalls = _mockImagePickerChannel(imageFile);
+    final normalizerCalls = _mockImageNormalizerChannel(
+      outputBytes: _minimalWebp,
+    );
+    http.Request? uploadReq;
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        uploadReq = request;
+        return _filesUploadSuccessResponse(mimeType: 'image/webp');
+      }
+      return _geminiSuccessResponse('WebP正規化後の説明');
+    });
 
-    await tester.pumpWidget(const AltTextGeneratorApp());
+    await tester.pumpWidget(AltTextGeneratorApp(httpClient: mockClient));
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('タップして画像を選択'));
@@ -988,12 +1033,36 @@ void main() {
 
     expect(pickerCalls, hasLength(1));
     expect(pickerCalls.single.method, 'pickImage');
-    final args = pickerCalls.single.arguments as Map;
-    expect(args['source'], ImageSource.camera.index);
-    expect(args['maxWidth'], 1536.0);
-    expect(args['maxHeight'], 1536.0);
-    expect(args['imageQuality'], 85);
+    final pickerArgs = pickerCalls.single.arguments as Map;
+    expect(pickerArgs['source'], ImageSource.camera.index);
+    expect(pickerArgs['maxWidth'], isNull);
+    expect(pickerArgs['maxHeight'], isNull);
+    expect(pickerArgs['imageQuality'], isNull);
+
+    expect(normalizerCalls, hasLength(1));
+    expect(normalizerCalls.single.method, 'normalizeToWebp');
+    final normalizerArgs = normalizerCalls.single.arguments as Map;
+    expect(normalizerArgs['path'], imageFile.path);
+    expect(normalizerArgs['maxDimension'], 1536);
+    expect(normalizerArgs['quality'], 80);
+
     expect(find.text('Altテキストを生成'), findsOneWidget);
+
+    final previewImage = tester.widget<Image>(
+      find.ancestor(
+        of: find.bySemanticsLabel('選択された画像'),
+        matching: find.byType(Image),
+      ),
+    );
+    expect((previewImage.image as MemoryImage).bytes, _minimalWebp);
+
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+
+    expect(uploadReq, isNotNull);
+    expect(uploadReq!.headers['content-type'], 'image/webp');
+    expect(uploadReq!.bodyBytes, _minimalWebp);
+    expect(find.text('WebP正規化後の説明'), findsOneWidget);
   });
 
   testWidgets('HomePage has no history button or /history route',
@@ -1300,31 +1369,32 @@ void main() {
   });
 
   testWidgets(
-      'HomePage sends expected Content-Type for WebP, GIF, and unknown-bytes fallback to Files API',
+      'HomePage normalizes PNG, WebP, GIF, and unrecognized source formats to image/webp on upload',
       (WidgetTester tester) async {
     final cases = <({
       String label,
       List<int> bytes,
       String filename,
-      String expectedMime,
     })>[
+      (
+        label: 'PNG',
+        bytes: _transparent1x1Png,
+        filename: 'sample.png',
+      ),
       (
         label: 'WebP',
         bytes: _minimalWebp,
         filename: 'sample.webp',
-        expectedMime: 'image/webp',
       ),
       (
         label: 'GIF',
         bytes: _minimalGif,
         filename: 'sample.gif',
-        expectedMime: 'image/gif',
       ),
       (
-        label: 'unknown bytes fallback',
+        label: 'BMP',
         bytes: _minimalUnknownBmp,
         filename: 'sample.bmp',
-        expectedMime: 'image/jpeg',
       ),
     ];
 
@@ -1333,7 +1403,7 @@ void main() {
       final mockClient = MockClient((request) async {
         if (_isUploadRequest(request)) {
           uploadReq = request;
-          return _filesUploadSuccessResponse(mimeType: testCase.expectedMime);
+          return _filesUploadSuccessResponse(mimeType: 'image/webp');
         }
         if (_isDeleteRequest(request)) {
           return http.Response('{}', 200);
@@ -1353,10 +1423,10 @@ void main() {
       expect(uploadReq, isNotNull, reason: testCase.label);
       expect(
         uploadReq!.headers['content-type'],
-        testCase.expectedMime,
+        'image/webp',
         reason: testCase.label,
       );
-      expect(uploadReq!.bodyBytes, testCase.bytes, reason: testCase.label);
+      expect(uploadReq!.bodyBytes, _minimalWebp, reason: testCase.label);
       expect(find.text('${testCase.label}の説明'), findsOneWidget);
 
       // Unmount before next iteration so state starts completely clean.
@@ -1480,5 +1550,190 @@ void main() {
     expect(transport.abortCompletedFlags.single, isTrue);
     expect(find.byType(SnackBar), findsNothing);
     expect(find.text('Alt 生成くん'), findsOneWidget);
+  });
+
+  Future<void> openGalleryPickerFor(
+    WidgetTester tester,
+    File file,
+  ) async {
+    _mockImagePickerChannel(file);
+    await tester.tap(find.byIcon(Icons.add_photo_alternate));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('ライブラリから選択'));
+    await tester.pump();
+    await tester.pump();
+  }
+
+  testWidgets(
+      'HomePage shows preparing status during normalization and ignores stale results on reset or re-pick',
+      (WidgetTester tester) async {
+    _setMockStorage();
+    final completers = <Completer<Uint8List?>>[];
+    _mockImageNormalizerChannel(
+      handler: (_) {
+        final completer = Completer<Uint8List?>();
+        completers.add(completer);
+        return completer.future;
+      },
+    );
+
+    final firstFile = _createTempSampleImage(
+      bytes: _minimalJpeg,
+      filename: 'first.jpg',
+    );
+    _mockImagePickerChannel(firstFile);
+
+    await tester.pumpWidget(const AltTextGeneratorApp());
+    await tester.pumpAndSettle();
+
+    // 1. Start normalizing first image -> shows preparing status.
+    await tester.tap(find.text('タップして画像を選択'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ライブラリから選択'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(completers, hasLength(1));
+    expect(find.text('画像を準備中...'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+    // 2. While first normalization is pending, pick a second image.
+    final secondFile = _createTempSampleImage(
+      bytes: _transparent1x1Png,
+      filename: 'second.png',
+    );
+    await openGalleryPickerFor(tester, secondFile);
+
+    expect(completers, hasLength(2));
+
+    // Complete second image first -> UI switches to second image ready state.
+    completers[1].complete(Uint8List.fromList(_minimalWebp));
+    await tester.pumpAndSettle();
+    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+
+    // Now fail stale first normalization -> must be ignored without SnackBar or state loss.
+    completers[0].completeError(
+      PlatformException(code: 'IMAGE_NORMALIZATION_FAILED', message: 'stale'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('Altテキストを生成'), findsOneWidget);
+
+    // 3. Pick a third image while one is already shown, then tap reset while preparing.
+    final thirdFile = _createTempSampleImage(
+      bytes: _minimalJpeg,
+      filename: 'third.jpg',
+    );
+    await openGalleryPickerFor(tester, thirdFile);
+
+    expect(completers, hasLength(3));
+    expect(find.text('画像を準備中...'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('リセット'));
+    await tester.pumpAndSettle();
+    expect(find.text('タップして画像を選択'), findsOneWidget);
+
+    // Completing stale third normalization must NOT bring image back.
+    completers[2].complete(Uint8List.fromList(_minimalWebp));
+    await tester.pumpAndSettle();
+    expect(find.text('タップして画像を選択'), findsOneWidget);
+    expect(find.text('Altテキストを生成'), findsNothing);
+  });
+
+  testWidgets(
+      'HomePage preserves previous image, chat, and uploaded file on normalization failure, and deletes old file only after next normalization succeeds',
+      (WidgetTester tester) async {
+    final uploadRequests = <http.Request>[];
+    final deleteRequests = <http.Request>[];
+    var generateCount = 0;
+
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        uploadRequests.add(request);
+        return _filesUploadSuccessResponse(name: 'files/img-keep-1');
+      }
+      if (_isDeleteRequest(request)) {
+        deleteRequests.add(request);
+        return http.Response('{}', 200);
+      }
+      if (_isGenerateRequest(request)) {
+        generateCount++;
+        if (generateCount == 1) {
+          return _geminiSuccessResponse('1枚目の説明');
+        }
+        return _geminiSuccessResponse('1枚目の短縮版');
+      }
+      return http.Response('{}', 200);
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+
+    expect(uploadRequests, hasLength(1));
+    expect(find.text('1枚目の説明'), findsOneWidget);
+
+    // Pick a corrupt second image whose normalization hangs then fails.
+    final failCompleter = Completer<Uint8List?>();
+    _mockImageNormalizerChannel(handler: (_) => failCompleter.future);
+    final corruptFile = _createTempSampleImage(
+      bytes: const <int>[1, 2, 3, 4],
+      filename: 'corrupt.jpg',
+    );
+    await openGalleryPickerFor(tester, corruptFile);
+
+    expect(find.text('画像を準備中...'), findsOneWidget);
+    expect(deleteRequests, isEmpty);
+
+    failCompleter.completeError(
+      PlatformException(
+        code: 'IMAGE_NORMALIZATION_FAILED',
+        message: 'corrupt image',
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      find.text('画像の読み込みに失敗しました。別の画像をお試しください。'),
+      findsOneWidget,
+    );
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(uploadRequests, hasLength(1));
+    expect(deleteRequests, isEmpty);
+    expect(find.text('1枚目の説明'), findsOneWidget);
+
+    // Previous chat session still works without re-uploading.
+    await tester.enterText(find.byType(TextField), 'もっと短く');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(uploadRequests, hasLength(1));
+    expect(find.text('1枚目の短縮版'), findsOneWidget);
+
+    // Wait for the SnackBar to dismiss before tapping the bottom photo icon.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // Now pick a valid third image: DELETE must wait until normalization succeeds.
+    final okCompleter = Completer<Uint8List?>();
+    _mockImageNormalizerChannel(handler: (_) => okCompleter.future);
+    final thirdFile = _createTempSampleImage(
+      bytes: _minimalJpeg,
+      filename: 'third.jpg',
+    );
+    await openGalleryPickerFor(tester, thirdFile);
+
+    expect(find.text('画像を準備中...'), findsOneWidget);
+    expect(deleteRequests, isEmpty);
+
+    okCompleter.complete(Uint8List.fromList(_minimalWebp));
+    await tester.pumpAndSettle();
+
+    expect(deleteRequests, hasLength(1));
+    expect(deleteRequests.single.url.path, '/v1beta/files/img-keep-1');
+    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('1枚目の説明'), findsNothing);
   });
 }
