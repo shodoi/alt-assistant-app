@@ -43,6 +43,7 @@ class _HomePageState extends State<HomePage> {
   UploadedGeminiFile? _uploadedFile;
   List<ChatMessage> _messages = [];
   bool _isLoading = false;
+  bool _isPickingImage = false;
   bool _hasInitialGeneration = false;
   ChatSession? _chatSession;
   GenerativeModel? _model;
@@ -141,30 +142,46 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _pickImage() async {
-    final ImageSource? source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_library),
-              title: const Text('ライブラリから選択'),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_camera),
-              title: const Text('カメラで撮影'),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
-            ),
-          ],
+    if (_isPickingImage) return;
+    _isPickingImage = true;
+
+    final XFile? pickedFile;
+    try {
+      final ImageSource? source = await showModalBottomSheet<ImageSource>(
+        context: context,
+        builder: (context) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_library),
+                title: const Text('ライブラリから選択'),
+                onTap: () => Navigator.pop(context, ImageSource.gallery),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera),
+                title: const Text('カメラで撮影'),
+                onTap: () => Navigator.pop(context, ImageSource.camera),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
 
-    if (source == null) return;
+      if (source == null || !mounted) return;
 
-    final pickedFile = await _picker.pickImage(source: source);
+      try {
+        pickedFile = await _picker.pickImage(source: source);
+      } catch (e) {
+        if (!mounted) return;
+        debugPrint('Error picking image: $e');
+        _showSnackBar(_pickerErrorMessage(e));
+        return;
+      }
+    } finally {
+      _isPickingImage = false;
+    }
+
     if (pickedFile == null || !mounted) return;
 
     final opId = ++_operationId;
@@ -189,16 +206,45 @@ class _HomePageState extends State<HomePage> {
     } catch (e) {
       if (!mounted || _operationId != opId) return;
       debugPrint('Error normalizing image: $e');
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('画像の読み込みに失敗しました。別の画像をお試しください。'),
-          ),
-        );
+      if (_hasUnansweredInitialGeneration()) {
+        setState(() {
+          _messages = [];
+          _chatSession = null;
+          _hasInitialGeneration = false;
+        });
+      }
+      _showSnackBar('画像の読み込みに失敗しました。別の画像をお試しください。');
     } finally {
       _clearLoadingIfCurrent(opId);
     }
+  }
+
+  bool _isInitialGenerationMessage(String text) =>
+      text == '画像の代替テキストを生成中...' || text == 'カスタム指示を実行中...';
+
+  bool _hasUnansweredInitialGeneration() =>
+      _messages.length == 1 &&
+      _messages.single.role == ChatRole.user &&
+      _isInitialGenerationMessage(_messages.single.text);
+
+  String _pickerErrorMessage(Object error) {
+    if (error is PlatformException) {
+      switch (error.code) {
+        case 'already_active':
+          return '画像選択がすでに進行中です。完了してから再度お試しください。';
+        case 'camera_access_denied':
+          return 'カメラへのアクセス権限がありません。設定から権限を許可してください。';
+        case 'photo_access_denied':
+          return '写真ライブラリへのアクセス権限がありません。設定から権限を許可してください。';
+      }
+    }
+    return '画像の選択に失敗しました。もう一度お試しください。';
+  }
+
+  void _showSnackBar(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// Uploads [_imageBytes] to the Gemini Files API if not already cached for
@@ -484,8 +530,7 @@ class _HomePageState extends State<HomePage> {
       _messages.removeRange(lastUserIndex, _messages.length);
     });
 
-    if (lastUserMsg.text == '画像の代替テキストを生成中...' ||
-        lastUserMsg.text == 'カスタム指示を実行中...') {
+    if (_isInitialGenerationMessage(lastUserMsg.text)) {
       _generateAltText();
     } else {
       _textController.text = lastUserMsg.text;
