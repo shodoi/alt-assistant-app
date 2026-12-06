@@ -2,11 +2,13 @@ package com.example.my_alt_generator
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.Matrix
 import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import kotlin.math.roundToInt
 
@@ -41,13 +43,13 @@ object ImageNormalizer {
                 throw IOException("Source image file does not exist: $sourcePath")
             }
 
-            val sourceBytes = sourceFile.readBytes()
-            if (sourceBytes.isEmpty()) {
+            val sourceLength = sourceFile.length()
+            if (sourceLength <= 0L) {
                 throw IOException("Source image file is empty: $sourcePath")
             }
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size, bounds)
+            BitmapFactory.decodeFile(sourcePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                 throw IOException("Failed to decode image bounds")
             }
@@ -59,18 +61,20 @@ object ImageNormalizer {
                     bounds.outHeight,
                     maxDimension,
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+                }
             }
-            val decoded = BitmapFactory.decodeByteArray(
-                sourceBytes,
-                0,
-                sourceBytes.size,
-                decodeOptions,
-            ) ?: throw IOException("Failed to decode image bitmap")
+            val decoded = BitmapFactory.decodeFile(sourcePath, decodeOptions)
+                ?: throw IOException("Failed to decode image bitmap")
 
             var oriented: Bitmap? = null
             var scaled: Bitmap? = null
             try {
                 oriented = applyOrientationIfNeeded(decoded, orientation)
+                if (oriented !== decoded && !decoded.isRecycled) {
+                    decoded.recycle()
+                }
                 val (targetW, targetH) = calculateTargetSize(
                     oriented.width,
                     oriented.height,
@@ -81,29 +85,39 @@ object ImageNormalizer {
                 } else {
                     oriented
                 }
+                if (scaled !== oriented && scaled !== decoded && !oriented.isRecycled) {
+                    oriented.recycle()
+                }
 
                 val encodedBytes = encodeLossyWebp(scaled, quality)
-                val isPureWebp = isPureStaticWebp(sourceBytes)
                 val originalLongSide = maxOf(bounds.outWidth, bounds.outHeight)
                 val isNormalOrientation =
                     orientation == ExifInterface.ORIENTATION_NORMAL ||
                         orientation == ExifInterface.ORIENTATION_UNDEFINED
-                if (isPureWebp &&
-                    isNormalOrientation &&
+                if (isNormalOrientation &&
                     originalLongSide <= maxDimension &&
-                    encodedBytes.size > sourceBytes.size
+                    isPassthroughCandidate(sourceFile, sourceLength, encodedBytes.size)
                 ) {
-                    return sourceBytes
+                    val sourceBytes = sourceFile.readBytes()
+                    if (encodedBytes.size > sourceBytes.size && isPureStaticWebp(sourceBytes)) {
+                        return sourceBytes
+                    }
                 }
                 return encodedBytes
             } finally {
-                if (scaled != null && scaled !== oriented && scaled !== decoded) {
+                if (scaled != null &&
+                    scaled !== oriented &&
+                    scaled !== decoded &&
+                    !scaled.isRecycled
+                ) {
                     scaled.recycle()
                 }
-                if (oriented != null && oriented !== decoded) {
+                if (oriented != null && oriented !== decoded && !oriented.isRecycled) {
                     oriented.recycle()
                 }
-                decoded.recycle()
+                if (!decoded.isRecycled) {
+                    decoded.recycle()
+                }
             }
         } finally {
             cleanupSourceFileIfInCache(sourceFile, cacheDir)
@@ -199,6 +213,32 @@ object ImageNormalizer {
             throw IOException("Encoded WebP byte array is empty")
         }
         return bytes
+    }
+
+    private fun isPassthroughCandidate(
+        sourceFile: File,
+        sourceLength: Long,
+        encodedSize: Int,
+    ): Boolean {
+        if (sourceLength < 12L || sourceLength >= encodedSize.toLong()) {
+            return false
+        }
+        return hasRiffWebpHeader(sourceFile)
+    }
+
+    private fun hasRiffWebpHeader(sourceFile: File): Boolean {
+        val header = ByteArray(12)
+        val bytesRead = FileInputStream(sourceFile).use { input ->
+            var total = 0
+            while (total < header.size) {
+                val read = input.read(header, total, header.size - total)
+                if (read == -1) break
+                total += read
+            }
+            total
+        }
+        if (bytesRead < header.size) return false
+        return matchesAscii(header, 0, "RIFF") && matchesAscii(header, 8, "WEBP")
     }
 
     /**
