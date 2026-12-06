@@ -201,6 +201,11 @@ class ScopedHttpClient {
     );
   }
 
+  /// HTTP status code recorded by [TimeoutAbortingHttpClient.lastResponseStatusCode]
+  /// for the current serialized non-`DELETE` operation on this scope.
+  ///
+  /// See [TimeoutAbortingHttpClient.lastResponseStatusCode] for the single-in-flight
+  /// concurrency contract.
   int? get lastResponseStatusCode => client.lastResponseStatusCode;
 
   void cancelActiveRequests() => cancelHandle.cancelActiveRequests();
@@ -208,6 +213,12 @@ class ScopedHttpClient {
   void trackCleanupTask(Future<void> task) =>
       _managedClient.trackCleanupTask(task);
 
+  /// Cancels active foreground requests for this scope.
+  ///
+  /// Note that `client.close()` is an intentional no-op on
+  /// [TimeoutAbortingHttpClient]; the shared [ManagedHttpClient.baseClient] is
+  /// closed only by [ManagedHttpClient.dispose] (or here if this scope owns a
+  /// standalone [ManagedHttpClient]).
   void dispose() {
     cancelHandle.cancelActiveRequests();
     client.close();
@@ -223,6 +234,11 @@ enum _AbortReason { timeout, cancelled }
 /// request, enforces a hard per-operation timeout, supports external
 /// cancellation via [RequestCancelHandle], and routes `DELETE` requests directly
 /// past the retry layer so deletes are never retried.
+///
+/// Ownership contract: [TimeoutAbortingHttpClient] borrows `_retryingInner` and
+/// `_nonRetryingInner` and does NOT own the underlying shared `baseClient`
+/// (which is owned by [ManagedHttpClient]). Accordingly, [close] is an
+/// intentional no-op.
 class TimeoutAbortingHttpClient extends http.BaseClient {
   final http.Client _retryingInner;
   final http.Client _nonRetryingInner;
@@ -230,9 +246,22 @@ class TimeoutAbortingHttpClient extends http.BaseClient {
   final RequestCancelHandle? _deleteCancelHandle;
   final Duration _timeout;
 
-  /// Records the HTTP status code of the most recent non-DELETE response,
-  /// cleared at the start of each non-DELETE request. Used to preserve exact
-  /// HTTP status classification (e.g. 401/403/429) when upstream SDKs omit it.
+  /// Records the HTTP status code of the most recent non-`DELETE` response,
+  /// cleared at the start of each non-`DELETE` request. Used to preserve exact
+  /// HTTP status classification (e.g. 401/403/429/500/503) when upstream SDKs
+  /// omit the status code from thrown exceptions.
+  ///
+  /// Concurrency contract: this is a single instance-level slot rather than a
+  /// per-request map because upstream SDK exceptions do not carry request/response
+  /// handles back to callers. `DELETE` requests never reset or overwrite this
+  /// field, so background cleanup deletes cannot clobber foreground errors.
+  /// Callers sharing one [TimeoutAbortingHttpClient] (or [ScopedHttpClient])
+  /// MUST serialize non-`DELETE` requests (at most one active foreground request
+  /// at a time, e.g. via `_isLoading`/`_isVerifying` guards and
+  /// [RequestCancelHandle.cancelActiveRequests]); concurrent non-`DELETE`
+  /// requests on the same instance will overwrite this value. Use separate
+  /// [ScopedHttpClient] or [TimeoutAbortingHttpClient] instances if concurrent
+  /// independent non-`DELETE` streams are needed.
   int? lastResponseStatusCode;
 
   TimeoutAbortingHttpClient({
@@ -246,6 +275,22 @@ class TimeoutAbortingHttpClient extends http.BaseClient {
         _cancelHandle = cancelHandle,
         _deleteCancelHandle = deleteCancelHandle,
         _timeout = timeout;
+
+  /// Intentional no-op.
+  ///
+  /// [TimeoutAbortingHttpClient] does not own the underlying shared
+  /// `baseClient` (nor `_retryingInner` / `_nonRetryingInner`); lifecycle
+  /// ownership belongs to [ManagedHttpClient], whose [ManagedHttpClient.dispose]
+  /// closes an owned `baseClient` only after tracked background cleanup tasks
+  /// settle or time out. Forwarding `close()` to `RetryClient` here would
+  /// prematurely close the shared `baseClient` on screen teardown and break
+  /// other screens or in-flight `DELETE` cleanup requests. Use
+  /// [RequestCancelHandle.cancelActiveRequests] or [ScopedHttpClient.dispose]
+  /// to abort per-screen requests instead.
+  @override
+  void close() {
+    // Intentional no-op: ManagedHttpClient owns and closes the shared baseClient.
+  }
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {

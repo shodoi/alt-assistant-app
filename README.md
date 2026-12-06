@@ -89,13 +89,38 @@ Android 版は以下の Releases ページから最新の APK ファイルをダ
   ```
 
 - **本番 (Release — `arm64-v8a` 専用)**
-  R8 によるコード・リソース縮小、Dart のデバッグシンボル分離、および難読化を有効にして `arm64-v8a` 専用 APK をビルドします。
+  R8 によるコード・リソース縮小、Dart のデバッグシンボル分離、および難読化を有効にして `arm64-v8a` 専用 APK をビルドします。リリースビルドには事前署名設定が必要です（未設定時はビルド開始前にエラーで停止します。Debug ビルドおよびユニットテストはリリース鍵なしで実行できます）。
   ```bash
   flutter build apk --release --target-platform android-arm64 --split-debug-info=build/app/outputs/symbols --obfuscate
   # APK 出力先: build/app/outputs/flutter-apk/app-release.apk (arm64-v8a 専用)
   # デバッグシンボル出力先: build/app/outputs/symbols (Git 管理対象外)
   # インストール: flutter install -d <Device ID>
   ```
+
+### リリース署名と Application ID の設定
+
+デフォルトの Application ID は `com.shodoi.alt_assistant_app` です。別環境でビルドしたリリース APK でも同一署名で上書きアップデートできるよう、以下のいずれかの方法でリリース署名を設定してください（環境変数が設定されている場合は環境変数が優先されます）。
+
+1. **プロパティファイルを使う場合（ローカル開発向け）**
+   `android/key.properties.example` を `android/key.properties` にコピーし、キーストア情報を設定します（`android/key.properties` および `*.jks` / `*.keystore` / `*.p12` は Git 管理対象外です）。
+   ```properties
+   storeFile=/path/to/upload-keystore.jks
+   storePassword=your-keystore-password
+   keyAlias=upload
+   keyPassword=your-key-password
+   # 必要に応じて Application ID を上書きする場合:
+   # applicationId=com.example.custom_app_id
+   ```
+
+2. **環境変数を使う場合（CI/CD 向け）**
+   ```bash
+   export ANDROID_KEYSTORE_PATH=/path/to/upload-keystore.jks
+   export ANDROID_KEYSTORE_PASSWORD=your-keystore-password
+   export ANDROID_KEY_ALIAS=upload
+   export ANDROID_KEY_PASSWORD=your-key-password
+   # 必要に応じて Application ID を上書きする場合:
+   # export ANDROID_APPLICATION_ID=com.example.custom_app_id
+   ```
 
 ---
 Created with ❤️ by shodoi

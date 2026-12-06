@@ -186,17 +186,22 @@ ClassifiedError _classifyRaw(Object error, int? statusCode) {
     return _classified(ErrorCategory.invalidApiKey, 'InvalidApiKey');
   }
 
-  // 4. Safety policy
-  if (lower.contains('safety')) {
-    return _classified(ErrorCategory.safety, 'SAFETY');
-  }
-
-  // 5. Server busy / temporary error (HTTP 429 / 5xx)
+  // 4. Explicit/structured HTTP 429 / 5xx status codes (evaluated before generic
+  //    "safety" substring matching so server/rate-limit error bodies mentioning
+  //    "safety" are not misclassified as content safety blocks).
   for (final code in statusCodes) {
     if (_isTemporaryServerStatus(code)) {
       return _classified(ErrorCategory.serverTemporary, 'HTTP $code');
     }
   }
+
+  // 5. Safety policy
+  if (lower.contains('safety')) {
+    return _classified(ErrorCategory.safety, 'SAFETY');
+  }
+
+  // 6. Server busy / temporary error fallback keywords (when no explicit HTTP
+  //    status code was supplied)
   if (statusCode == null) {
     if (lower.contains('resource has been exhausted') ||
         lower.contains('resource_exhausted') ||
@@ -212,7 +217,7 @@ ClassifiedError _classifyRaw(Object error, int? statusCode) {
     }
   }
 
-  // 6. Other unexpected errors (explicit labels safe under --obfuscate)
+  // 7. Other unexpected errors (explicit labels safe under --obfuscate)
   return _classified(ErrorCategory.other, _otherDetailLabel(error, statusCode));
 }
 
