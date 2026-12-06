@@ -8,9 +8,11 @@ enum ChatRole {
 class ChatMessage {
   final ChatRole role;
   final String text;
+  final bool isInitialGeneration;
 
   const ChatMessage({
     required this.role,
     required this.text,
+    this.isInitialGeneration = false,
   });
 }
