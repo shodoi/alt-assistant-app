@@ -1736,4 +1736,229 @@ void main() {
     expect(find.text('Altテキストを生成'), findsOneWidget);
     expect(find.text('1枚目の説明'), findsNothing);
   });
+
+  testWidgets(
+      'HomePage guards _pickImage against re-entrant calls while picker is active and recovers after cancel',
+      (WidgetTester tester) async {
+    _setMockStorage();
+    _mockImageNormalizerChannel();
+
+    final firstPickCompleter = Completer<String?>();
+    final imageFile = _createTempSampleImage();
+    final pickCalls = <MethodCall>[];
+
+    const imagePickerChannel = MethodChannel('plugins.flutter.io/image_picker');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(imagePickerChannel, (call) {
+      pickCalls.add(call);
+      if (call.method == 'pickImage') {
+        if (pickCalls.length == 1) {
+          return firstPickCompleter.future;
+        }
+        return Future.value(imageFile.path);
+      }
+      return Future.value(null);
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(imagePickerChannel, null);
+    });
+
+    await tester.pumpWidget(const AltTextGeneratorApp());
+    await tester.pumpAndSettle();
+
+    // Open picker and select gallery; native pickImage stays pending.
+    await tester.tap(find.text('タップして画像を選択'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ライブラリから選択'));
+    await tester.pumpAndSettle();
+
+    expect(pickCalls, hasLength(1));
+    expect(find.text('ライブラリから選択'), findsNothing);
+
+    // Attempt re-entrant pick while native pickImage is still active.
+    await tester.tap(find.byIcon(Icons.add_photo_alternate));
+    await tester.pumpAndSettle();
+
+    // Must not open another bottom sheet or invoke pickImage again.
+    expect(find.text('ライブラリから選択'), findsNothing);
+    expect(pickCalls, hasLength(1));
+
+    // User cancels first pick -> guard resets so subsequent pick works.
+    firstPickCompleter.complete(null);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.add_photo_alternate));
+    await tester.pumpAndSettle();
+    expect(find.text('ライブラリから選択'), findsOneWidget);
+
+    await _selectImageSourceAndWait(tester, 'ライブラリから選択');
+    expect(pickCalls, hasLength(2));
+    expect(find.text('Altテキストを生成'), findsOneWidget);
+  });
+
+  testWidgets(
+      'HomePage catches PlatformException from image picker, shows user-friendly SnackBar, preserves state, and recovers',
+      (WidgetTester tester) async {
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        return _filesUploadSuccessResponse(name: 'files/keep-picker-err');
+      }
+      if (_isGenerateRequest(request)) {
+        return _geminiSuccessResponse('既存のAltテキスト');
+      }
+      return http.Response('{}', 200);
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+    expect(find.text('既存のAltテキスト'), findsOneWidget);
+
+    final validFile = _createTempSampleImage(
+      bytes: _minimalJpeg,
+      filename: 'recovered.jpg',
+    );
+    var attempt = 0;
+
+    const imagePickerChannel = MethodChannel('plugins.flutter.io/image_picker');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(imagePickerChannel, (call) async {
+      if (call.method != 'pickImage') return null;
+      attempt++;
+      if (attempt == 1) {
+        throw PlatformException(
+          code: 'camera_access_denied',
+          message: 'The user did not allow camera access.',
+        );
+      }
+      if (attempt == 2) {
+        throw PlatformException(
+          code: 'already_active',
+          message: 'Image picker is already active',
+        );
+      }
+      return validFile.path;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(imagePickerChannel, null);
+    });
+
+    // 1. Camera permission denied -> SnackBar shown, previous chat preserved.
+    await tester.tap(find.byIcon(Icons.add_photo_alternate));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('カメラで撮影'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.textContaining('カメラ'), findsOneWidget);
+    expect(find.text('既存のAltテキスト'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+
+    // Dismiss SnackBar before tapping bottom icon again.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // 2. already_active PlatformException -> SnackBar shown, guard resets cleanly.
+    await tester.tap(find.byIcon(Icons.add_photo_alternate));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ライブラリから選択'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text('既存のAltテキスト'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // 3. Subsequent pick succeeds normally.
+    await tester.tap(find.byIcon(Icons.add_photo_alternate));
+    await tester.pumpAndSettle();
+    await _selectImageSourceAndWait(tester, 'ライブラリから選択');
+
+    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('既存のAltテキスト'), findsNothing);
+  });
+
+  testWidgets(
+      'HomePage recovers from UI deadlock when picking a second image fails normalization during in-flight initial generation',
+      (WidgetTester tester) async {
+    final firstUploadCompleter = Completer<http.Response>();
+    var uploadCount = 0;
+
+    final mockClient = MockClient((request) {
+      if (_isUploadRequest(request)) {
+        uploadCount++;
+        if (uploadCount == 1) {
+          return firstUploadCompleter.future;
+        }
+        return Future.value(_filesUploadSuccessResponse(name: 'files/retry-1'));
+      }
+      if (_isGenerateRequest(request)) {
+        return Future.value(_geminiSuccessResponse('復旧後のAltテキスト'));
+      }
+      return Future.value(http.Response('{}', 200));
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+
+    // 1. Start initial generation on first image; upload stays in-flight.
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(uploadCount, 1);
+    expect(find.text('画像をアップロード中...'), findsOneWidget);
+    expect(find.text('画像の代替テキストを生成中...'), findsOneWidget);
+    expect(find.text('Altテキストを生成'), findsNothing);
+
+    // 2. Pick a corrupt second image whose normalization fails while initial upload is in flight.
+    final failCompleter = Completer<Uint8List?>();
+    _mockImageNormalizerChannel(handler: (_) => failCompleter.future);
+    final corruptFile = _createTempSampleImage(
+      bytes: const <int>[1, 2, 3, 4],
+      filename: 'corrupt2.jpg',
+    );
+    await openGalleryPickerFor(tester, corruptFile);
+
+    expect(find.text('画像を準備中...'), findsOneWidget);
+
+    failCompleter.completeError(
+      PlatformException(
+        code: 'IMAGE_NORMALIZATION_FAILED',
+        message: 'corrupt image',
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      find.text('画像の読み込みに失敗しました。別の画像をお試しください。'),
+      findsOneWidget,
+    );
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+
+    // First image is preserved and UI is NOT deadlocked: generate button is back and enabled.
+    expect(find.bySemanticsLabel('選択された画像'), findsOneWidget);
+    expect(find.text('画像の代替テキストを生成中...'), findsNothing);
+    expect(find.text('Altテキストを生成'), findsOneWidget);
+
+    final generateButton = tester.widget<ButtonStyleButton>(
+      find.ancestor(
+        of: find.text('Altテキストを生成'),
+        matching: find.bySubtype<ButtonStyleButton>(),
+      ),
+    );
+    expect(generateButton.onPressed, isNotNull);
+
+    // 3. User can regenerate alt text for the preserved first image and then send follow-ups.
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+
+    expect(uploadCount, 2);
+    expect(find.text('復旧後のAltテキスト'), findsOneWidget);
+    final textField = tester.widget<TextField>(find.byType(TextField));
+    expect(textField.enabled, isTrue);
+  });
 }
