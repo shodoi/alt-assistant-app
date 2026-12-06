@@ -85,8 +85,11 @@ object ImageNormalizer {
                 val encodedBytes = encodeLossyWebp(scaled, quality)
                 val isPureWebp = isPureStaticWebp(sourceBytes)
                 val originalLongSide = maxOf(bounds.outWidth, bounds.outHeight)
+                val isNormalOrientation =
+                    orientation == ExifInterface.ORIENTATION_NORMAL ||
+                        orientation == ExifInterface.ORIENTATION_UNDEFINED
                 if (isPureWebp &&
-                    orientation == ExifInterface.ORIENTATION_NORMAL &&
+                    isNormalOrientation &&
                     originalLongSide <= maxDimension &&
                     encodedBytes.size > sourceBytes.size
                 ) {
@@ -199,19 +202,25 @@ object ImageNormalizer {
     }
 
     /**
-     * Returns true only when [bytes] is a valid RIFF WebP container containing
-     * at least one image bitstream chunk and zero metadata (EXIF/XMP/ICCP) or
-     * animation (ANIM/ANMF) chunks or flags.
+     * Returns true only when [bytes] is a valid RIFF WebP container whose
+     * declared RIFF size matches [bytes.size], contains at least one image
+     * bitstream chunk (`VP8 ` or `VP8L`), and uses only whitelisted static
+     * chunks (`VP8 `, `VP8L`, `ALPH`, `VP8X`) with no `VP8X` flags other than
+     * Alpha (`0x10`).
      */
     private fun isPureStaticWebp(bytes: ByteArray): Boolean {
         if (bytes.size < 12) return false
         if (!matchesAscii(bytes, 0, "RIFF") || !matchesAscii(bytes, 8, "WEBP")) {
             return false
         }
+        val riffSize = readUint32Le(bytes, 4)
+        if (riffSize < 4L || riffSize + 8L != bytes.size.toLong()) {
+            return false
+        }
 
         var offset = 12
         var hasImageChunk = false
-        while (offset + 8 <= bytes.size) {
+        while (offset <= bytes.size - 8) {
             val fourCc = String(bytes, offset, 4, Charsets.US_ASCII)
             val chunkSize = readUint32Le(bytes, offset + 4)
             val paddedSize = chunkSize + (chunkSize and 1L)
@@ -221,15 +230,16 @@ object ImageNormalizer {
             }
 
             when (fourCc) {
-                "EXIF", "XMP ", "ICCP", "ANIM", "ANMF" -> return false
-                "VP8X" -> {
-                    if (chunkSize < 10L) return false
-                    val flags = bytes[payloadStart].toInt() and 0xFF
-                    // Bits: Animation (0x02), XMP (0x04), EXIF (0x08), ICCP (0x20).
-                    if ((flags and 0x2E) != 0) return false
-                    hasImageChunk = true
-                }
                 "VP8 ", "VP8L" -> hasImageChunk = true
+                "ALPH" -> Unit
+                "VP8X" -> {
+                    if (offset != 12 || chunkSize != 10L) return false
+                    val flags = bytes[payloadStart].toInt() and 0xFF
+                    // Only Alpha (0x10) is permitted; reject Animation (0x02),
+                    // XMP (0x04), EXIF (0x08), ICCP (0x20), and reserved bits.
+                    if ((flags and 0xEF) != 0) return false
+                }
+                else -> return false
             }
 
             offset = (payloadStart.toLong() + paddedSize).toInt()

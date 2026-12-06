@@ -17,6 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -328,6 +329,228 @@ class ImageNormalizerTest {
         assertTrue(outsideFile.exists())
     }
 
+    @Test
+    fun reencodesAndStripsSmallWebpWithUnknownRiffChunks() {
+        val cacheDir = tempFolder.newFolder("cache")
+        val baseChunks = buildGradientWebpChunks(width = 128, height = 128, quality = 10)
+        val unknownChunks = listOf(
+            "JUNK" to "junk".toByteArray(Charsets.US_ASCII),
+            "INFO" to "CameraInfo".toByteArray(Charsets.US_ASCII),
+            "LIST" to "INFOINAM\u0004\u0000\u0000\u0000test".toByteArray(Charsets.US_ASCII),
+        )
+
+        for ((index, extraChunk) in unknownChunks.withIndex()) {
+            val webpBytes = buildWebpContainer(
+                listOf("VP8X" to buildVp8xPayload(128, 128, flags = 0x00)) +
+                    baseChunks +
+                    listOf(extraChunk),
+            )
+            val file = File(cacheDir, "unknown_chunk_$index.webp")
+            file.writeBytes(webpBytes)
+
+            val normalized = ImageNormalizer.normalizeToWebp(
+                sourcePath = file.absolutePath,
+                cacheDir = cacheDir,
+                maxDimension = 1536,
+                quality = 100,
+            )
+
+            assertTrue(isValidWebpContainer(normalized))
+            assertTrue(
+                "Unexpected or metadata chunk remained for ${extraChunk.first}",
+                hasOnlyWhitelistedStaticWebpChunks(normalized),
+            )
+            assertFalse(
+                "WebP with unknown chunk ${extraChunk.first} must not pass through",
+                webpBytes.contentEquals(normalized),
+            )
+            val decoded = BitmapFactory.decodeByteArray(normalized, 0, normalized.size)
+            assertNotNull(decoded)
+            assertEquals(128, decoded.width)
+            assertEquals(128, decoded.height)
+        }
+    }
+
+    @Test
+    fun reencodesAndStripsSmallWebpWithVp8xMetadataOrReservedFlagsOnly() {
+        val cacheDir = tempFolder.newFolder("cache")
+        val baseChunks = buildGradientWebpChunks(width = 128, height = 128, quality = 10)
+        val disallowedFlags = listOf(
+            0x04, // XMP flag only
+            0x20, // ICCP flag only
+            0x08, // EXIF flag only
+            0x01, // Reserved bit 0
+            0x40, // Reserved bit 6
+        )
+
+        for (flag in disallowedFlags) {
+            val webpBytes = buildWebpContainer(
+                listOf("VP8X" to buildVp8xPayload(128, 128, flags = flag)) + baseChunks,
+            )
+            val file = File(cacheDir, "vp8x_flag_$flag.webp")
+            file.writeBytes(webpBytes)
+
+            val normalized = ImageNormalizer.normalizeToWebp(
+                sourcePath = file.absolutePath,
+                cacheDir = cacheDir,
+                maxDimension = 1536,
+                quality = 100,
+            )
+
+            assertTrue(isValidWebpContainer(normalized))
+            assertTrue(
+                "Disallowed VP8X flag 0x${flag.toString(16)} remained after normalization",
+                hasOnlyWhitelistedStaticWebpChunks(normalized),
+            )
+            assertFalse(
+                "WebP with VP8X flag 0x${flag.toString(16)} must not pass through",
+                webpBytes.contentEquals(normalized),
+            )
+            val decoded = BitmapFactory.decodeByteArray(normalized, 0, normalized.size)
+            assertNotNull(decoded)
+            assertEquals(128, decoded.width)
+            assertEquals(128, decoded.height)
+        }
+    }
+
+    @Test
+    fun rejectsVp8xWithoutImageChunkAndInvalidRiffSizeFromPassthrough() {
+        val cacheDir = tempFolder.newFolder("cache")
+
+        // 1. VP8X header without any VP8 / VP8L image bitstream chunk must be rejected.
+        val vp8xOnlyBytes = buildWebpContainer(
+            listOf("VP8X" to buildVp8xPayload(32, 32, flags = 0x00)),
+        )
+        val vp8xOnlyFile = File(cacheDir, "vp8x_only.webp")
+        vp8xOnlyFile.writeBytes(vp8xOnlyBytes)
+
+        var vp8xOnlyThrew = false
+        try {
+            ImageNormalizer.normalizeToWebp(
+                sourcePath = vp8xOnlyFile.absolutePath,
+                cacheDir = cacheDir,
+                maxDimension = 1536,
+                quality = 80,
+            )
+        } catch (_: IOException) {
+            vp8xOnlyThrew = true
+        }
+        assertTrue("VP8X-only WebP without image bitstream must be rejected", vp8xOnlyThrew)
+
+        // 2. Declared RIFF size smaller than actual file size (trailing bytes) must not pass through.
+        val baseChunks = buildGradientWebpChunks(width = 128, height = 128, quality = 10)
+        val validSmallWebp = buildWebpContainer(baseChunks)
+        val trailingGarbageWebp = validSmallWebp + byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte())
+        val trailingFile = File(cacheDir, "trailing_garbage.webp")
+        trailingFile.writeBytes(trailingGarbageWebp)
+
+        val normalizedTrailing = ImageNormalizer.normalizeToWebp(
+            sourcePath = trailingFile.absolutePath,
+            cacheDir = cacheDir,
+            maxDimension = 1536,
+            quality = 100,
+        )
+        assertTrue(isValidWebpContainer(normalizedTrailing))
+        assertTrue(hasOnlyWhitelistedStaticWebpChunks(normalizedTrailing))
+        assertFalse(
+            "WebP with inconsistent RIFF size (trailing bytes) must not pass through",
+            trailingGarbageWebp.contentEquals(normalizedTrailing),
+        )
+
+        // 3. Declared RIFF size larger than actual file size must never pass through.
+        val oversizedRiffWebp = buildWebpContainer(baseChunks, riffSizeOverride = validSmallWebp.size + 100)
+        val oversizedRiffFile = File(cacheDir, "oversized_riff.webp")
+        oversizedRiffFile.writeBytes(oversizedRiffWebp)
+
+        try {
+            val normalizedOversized = ImageNormalizer.normalizeToWebp(
+                sourcePath = oversizedRiffFile.absolutePath,
+                cacheDir = cacheDir,
+                maxDimension = 1536,
+                quality = 100,
+            )
+            assertTrue(hasOnlyWhitelistedStaticWebpChunks(normalizedOversized))
+            assertFalse(oversizedRiffWebp.contentEquals(normalizedOversized))
+        } catch (_: IOException) {
+            // Also acceptable: decoder rejects truncated RIFF container.
+        }
+    }
+
+    @Test
+    fun handlesExtremeAspectRatioWithoutCrashingOrZeroDimension() {
+        val cacheDir = tempFolder.newFolder("cache")
+
+        val wideFile = File(cacheDir, "extreme_wide.png")
+        writeSolidBitmap(4000, 2, Color.RED, Bitmap.CompressFormat.PNG, wideFile)
+        val wideOut = ImageNormalizer.normalizeToWebp(
+            sourcePath = wideFile.absolutePath,
+            cacheDir = cacheDir,
+            maxDimension = 1536,
+            quality = 80,
+        )
+        assertTrue(isValidWebpContainer(wideOut))
+        val decodedWide = BitmapFactory.decodeByteArray(wideOut, 0, wideOut.size)
+        assertNotNull(decodedWide)
+        assertEquals(1536, decodedWide.width)
+        assertTrue(decodedWide.height >= 1)
+        assertEquals(1, decodedWide.height)
+
+        val tallFile = File(cacheDir, "extreme_tall.png")
+        writeSolidBitmap(2, 4000, Color.BLUE, Bitmap.CompressFormat.PNG, tallFile)
+        val tallOut = ImageNormalizer.normalizeToWebp(
+            sourcePath = tallFile.absolutePath,
+            cacheDir = cacheDir,
+            maxDimension = 1536,
+            quality = 80,
+        )
+        assertTrue(isValidWebpContainer(tallOut))
+        val decodedTall = BitmapFactory.decodeByteArray(tallOut, 0, tallOut.size)
+        assertNotNull(decodedTall)
+        assertTrue(decodedTall.width >= 1)
+        assertEquals(1, decodedTall.width)
+        assertEquals(1536, decodedTall.height)
+    }
+
+    @Test
+    fun handlesUndefinedExifOrientationSameAsNormal() {
+        val cacheDir = tempFolder.newFolder("cache")
+        val file = File(cacheDir, "undefined_orientation.jpg")
+        val src = Bitmap.createBitmap(40, 20, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.BLUE)
+        for (x in 0 until 20) {
+            for (y in 0 until 10) {
+                src.setPixel(x, y, Color.RED)
+            }
+        }
+        file.outputStream().use { out ->
+            src.compress(Bitmap.CompressFormat.JPEG, 100, out)
+        }
+        src.recycle()
+
+        val exif = ExifInterface(file.absolutePath)
+        exif.setAttribute(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_UNDEFINED.toString(),
+        )
+        exif.setAttribute(ExifInterface.TAG_MAKE, "TestCamera")
+        exif.saveAttributes()
+
+        val webpBytes = ImageNormalizer.normalizeToWebp(
+            sourcePath = file.absolutePath,
+            cacheDir = cacheDir,
+            maxDimension = 1536,
+            quality = 80,
+        )
+
+        assertTrue(hasOnlyWhitelistedStaticWebpChunks(webpBytes))
+        val decoded = BitmapFactory.decodeByteArray(webpBytes, 0, webpBytes.size)
+        assertNotNull(decoded)
+        assertEquals(40, decoded.width)
+        assertEquals(20, decoded.height)
+        val topLeftPixel = decoded.getPixel(5, 5)
+        assertTrue(Color.red(topLeftPixel) > 180 && Color.blue(topLeftPixel) < 80)
+    }
+
     private fun writeSolidBitmap(
         width: Int,
         height: Int,
@@ -368,6 +591,131 @@ class ImageNormalizerTest {
             offset = (offset + 8L + padded).toInt()
         }
         return false
+    }
+
+    private fun hasOnlyWhitelistedStaticWebpChunks(bytes: ByteArray): Boolean {
+        if (!isValidWebpContainer(bytes)) return false
+        val riffSize = ByteBuffer.wrap(bytes, 4, 4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .int
+            .toLong() and 0xFFFFFFFFL
+        if (riffSize < 4L || riffSize + 8L != bytes.size.toLong()) return false
+
+        var offset = 12
+        var hasImageChunk = false
+        while (offset <= bytes.size - 8) {
+            val fourCc = String(bytes, offset, 4, Charsets.US_ASCII)
+            val size = ByteBuffer.wrap(bytes, offset + 4, 4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .int
+                .toLong() and 0xFFFFFFFFL
+            val padded = size + (size and 1L)
+            val payloadStart = offset + 8
+            if (payloadStart.toLong() + padded > bytes.size.toLong()) return false
+
+            when (fourCc) {
+                "VP8 ", "VP8L" -> hasImageChunk = true
+                "ALPH" -> Unit
+                "VP8X" -> {
+                    if (offset != 12 || size != 10L) return false
+                    val flags = bytes[payloadStart].toInt() and 0xFF
+                    if ((flags and 0xEF) != 0) return false
+                }
+                else -> return false
+            }
+            offset = (payloadStart.toLong() + padded).toInt()
+        }
+        return hasImageChunk && offset == bytes.size
+    }
+
+    private fun buildGradientWebpChunks(
+        width: Int,
+        height: Int,
+        quality: Int,
+    ): List<Pair<String, ByteArray>> {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        for (x in 0 until width) {
+            for (y in 0 until height) {
+                bitmap.setPixel(
+                    x,
+                    y,
+                    Color.rgb((x * 2) and 0xFF, (y * 2) and 0xFF, ((x + y) * 2) and 0xFF),
+                )
+            }
+        }
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, out)
+        bitmap.recycle()
+        return extractNonVp8xWebpChunks(out.toByteArray())
+    }
+
+    private fun extractNonVp8xWebpChunks(webpBytes: ByteArray): List<Pair<String, ByteArray>> {
+        val chunks = mutableListOf<Pair<String, ByteArray>>()
+        var offset = 12
+        while (offset <= webpBytes.size - 8) {
+            val fourCc = String(webpBytes, offset, 4, Charsets.US_ASCII)
+            val size = ByteBuffer.wrap(webpBytes, offset + 4, 4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .int
+            val payload = webpBytes.copyOfRange(offset + 8, offset + 8 + size)
+            if (fourCc != "VP8X") {
+                chunks.add(fourCc to payload)
+            }
+            val padded = size + (size and 1)
+            offset += 8 + padded
+        }
+        return chunks
+    }
+
+    private fun buildVp8xPayload(width: Int, height: Int, flags: Int): ByteArray {
+        val w = width - 1
+        val h = height - 1
+        return byteArrayOf(
+            flags.toByte(),
+            0x00,
+            0x00,
+            0x00,
+            (w and 0xFF).toByte(),
+            ((w shr 8) and 0xFF).toByte(),
+            ((w shr 16) and 0xFF).toByte(),
+            (h and 0xFF).toByte(),
+            ((h shr 8) and 0xFF).toByte(),
+            ((h shr 16) and 0xFF).toByte(),
+        )
+    }
+
+    private fun buildWebpContainer(
+        chunks: List<Pair<String, ByteArray>>,
+        riffSizeOverride: Int? = null,
+    ): ByteArray {
+        val body = ByteArrayOutputStream()
+        for ((fourCc, payload) in chunks) {
+            require(fourCc.length == 4)
+            body.write(fourCc.toByteArray(Charsets.US_ASCII))
+            body.write(
+                ByteBuffer.allocate(4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(payload.size)
+                    .array(),
+            )
+            body.write(payload)
+            if ((payload.size and 1) != 0) {
+                body.write(0)
+            }
+        }
+        val bodyBytes = body.toByteArray()
+        val riffSize = riffSizeOverride ?: (4 + bodyBytes.size)
+        val out = ByteArrayOutputStream()
+        out.write("RIFF".toByteArray(Charsets.US_ASCII))
+        out.write(
+            ByteBuffer.allocate(4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(riffSize)
+                .array(),
+        )
+        out.write("WEBP".toByteArray(Charsets.US_ASCII))
+        out.write(bodyBytes)
+        return out.toByteArray()
     }
 
     private data class Quad(val w: Int, val h: Int, val x: Int, val y: Int)
