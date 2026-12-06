@@ -79,7 +79,6 @@ class _SettingsPageState extends State<SettingsPage> {
       await model.generateContent([Content.text('test')]);
 
       await widget.settingsRepository.writeApiKey(newKey);
-      await widget.settingsRepository.writeCustomPrompt(_promptController.text);
 
       if (mounted) {
         FocusScope.of(context).unfocus();
@@ -117,6 +116,19 @@ class _SettingsPageState extends State<SettingsPage> {
         });
       }
     }
+  }
+
+  Future<void> _resetCustomPrompt() async {
+    await widget.settingsRepository.deleteCustomPrompt();
+    if (!mounted) return;
+    setState(() {
+      _promptController.clear();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('デフォルトに戻しました'),
+      ),
+    );
   }
 
   @override
@@ -381,21 +393,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                   const SizedBox(width: 8),
                                   OutlinedButton(
-                                    onPressed: () async {
-                                      await widget.settingsRepository
-                                          .deleteCustomPrompt();
-                                      setState(() {
-                                        _promptController.clear();
-                                      });
-                                      if (context.mounted) {
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                          const SnackBar(
-                                            content: Text('デフォルトに戻しました'),
-                                          ),
-                                        );
-                                      }
-                                    },
+                                    onPressed: _resetCustomPrompt,
                                     style: OutlinedButton.styleFrom(
                                       padding: const EdgeInsets.symmetric(
                                         vertical: 10,
