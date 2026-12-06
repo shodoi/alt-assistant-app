@@ -31,6 +31,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   bool _isLoading = true;
   bool _isVerifying = false;
+  bool _obscureApiKey = true;
 
   @override
   void initState() {
@@ -62,7 +63,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final newKey = _apiKeyController.text.trim();
     if (newKey.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('API Keyを入力してください')),
+        const SnackBar(content: Text('API キーを入力してください')),
       );
       return;
     }
@@ -84,7 +85,7 @@ class _SettingsPageState extends State<SettingsPage> {
         FocusScope.of(context).unfocus();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('API Keyを確認し、保存しました'),
+            content: Text('API キーを確認し、保存しました'),
             backgroundColor: Colors.green,
           ),
         );
@@ -145,7 +146,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Settings'),
+        title: const Text('設定'),
         centerTitle: true,
         backgroundColor: colorScheme.surface,
         surfaceTintColor: colorScheme.surfaceTint,
@@ -179,7 +180,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                   const SizedBox(width: 8),
                                   Text(
-                                    'API Key',
+                                    'API キー',
                                     style: TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.bold,
@@ -192,16 +193,35 @@ class _SettingsPageState extends State<SettingsPage> {
                               TextField(
                                 controller: _apiKeyController,
                                 decoration: InputDecoration(
-                                  labelText: 'Gemini API Key',
+                                  labelText: 'Gemini API キー',
                                   border: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(8),
                                   ),
-                                  helperText: 'Enter your Gemini API key here.',
+                                  helperText: 'Gemini API キーを入力してください',
                                   prefixIcon:
                                       const Icon(Icons.vpn_key_outlined),
+                                  suffixIcon: IconButton(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 48,
+                                      minHeight: 48,
+                                    ),
+                                    icon: Icon(
+                                      _obscureApiKey
+                                          ? Icons.visibility
+                                          : Icons.visibility_off,
+                                    ),
+                                    tooltip: _obscureApiKey
+                                        ? 'API キーを表示'
+                                        : 'API キーを隠す',
+                                    onPressed: () {
+                                      setState(() {
+                                        _obscureApiKey = !_obscureApiKey;
+                                      });
+                                    },
+                                  ),
                                 ),
                                 autofillHints: const [AutofillHints.password],
-                                obscureText: true,
+                                obscureText: _obscureApiKey,
                               ),
                               const SizedBox(height: 12),
                               SizedBox(
@@ -228,7 +248,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                         )
                                       : const Icon(Icons.save),
                                   label: Text(
-                                    _isVerifying ? '検証中...' : 'Save API Key',
+                                    _isVerifying ? '検証中...' : 'API キーを保存',
                                   ),
                                 ),
                               ),
