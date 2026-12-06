@@ -46,6 +46,7 @@ class _HomePageState extends State<HomePage> {
   bool _isPickingImage = false;
   bool _hasInitialGeneration = false;
   ChatSession? _chatSession;
+  List<Content>? _historyBeforeLastTurn;
   GenerativeModel? _model;
   String _statusMessage = '';
   String? _currentApiKey;
@@ -101,6 +102,7 @@ class _HomePageState extends State<HomePage> {
 
     _discardUploadedFile();
     _chatSession = null;
+    _historyBeforeLastTurn = null;
     return true;
   }
 
@@ -199,6 +201,7 @@ class _HomePageState extends State<HomePage> {
         _imageBytes = webpBytes;
         _messages = [];
         _chatSession = null;
+        _historyBeforeLastTurn = null;
         _hasInitialGeneration = false;
         _isLoading = false;
         _statusMessage = '';
@@ -219,13 +222,10 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  bool _isInitialGenerationMessage(String text) =>
-      text == '画像の代替テキストを生成中...' || text == 'カスタム指示を実行中...';
-
   bool _hasUnansweredInitialGeneration() =>
       _messages.length == 1 &&
       _messages.single.role == ChatRole.user &&
-      _isInitialGenerationMessage(_messages.single.text);
+      _messages.single.isInitialGeneration;
 
   String _pickerErrorMessage(Object error) {
     if (error is PlatformException) {
@@ -417,7 +417,13 @@ class _HomePageState extends State<HomePage> {
 
       setState(() {
         _statusMessage = needsUpload ? '画像をアップロード中...' : 'Altテキストを生成中...';
-        _messages.add(ChatMessage(role: ChatRole.user, text: userMessage));
+        _messages.add(
+          ChatMessage(
+            role: ChatRole.user,
+            text: userMessage,
+            isInitialGeneration: true,
+          ),
+        );
       });
 
       final uploaded = await _prepareUploadedFile(
@@ -431,6 +437,7 @@ class _HomePageState extends State<HomePage> {
 
       _initModel(key);
       _chatSession = _model!.startChat();
+      _historyBeforeLastTurn = null;
       _hasInitialGeneration = true;
 
       await _sendChatRequest(
@@ -447,8 +454,8 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _sendMessage() async {
-    final userMessage = _textController.text;
+  Future<void> _sendMessage({String? overrideText}) async {
+    final userMessage = overrideText ?? _textController.text;
     if (userMessage.isEmpty || !_canSendMessage) return;
 
     final opId = ++_operationId;
@@ -473,7 +480,9 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _messages.add(ChatMessage(role: ChatRole.user, text: userMessage));
         _statusMessage = needsUpload ? '画像をアップロード中...' : '回答を生成中...';
-        _textController.clear();
+        if (overrideText == null) {
+          _textController.clear();
+        }
       });
 
       _scrollToBottom();
@@ -491,11 +500,13 @@ class _HomePageState extends State<HomePage> {
 
         _initModel(key);
         _chatSession = _model!.startChat();
+        _historyBeforeLastTurn = null;
         contentToSend = Content.multi([
           TextPart(userMessage),
           FilePart(uploaded.uri),
         ]);
       } else {
+        _historyBeforeLastTurn = _chatSession!.history.toList();
         contentToSend = Content.text(userMessage);
       }
 
@@ -530,11 +541,20 @@ class _HomePageState extends State<HomePage> {
       _messages.removeRange(lastUserIndex, _messages.length);
     });
 
-    if (_isInitialGenerationMessage(lastUserMsg.text)) {
+    if (lastUserMsg.isInitialGeneration) {
       _generateAltText();
     } else {
-      _textController.text = lastUserMsg.text;
-      _sendMessage();
+      if (_model != null &&
+          _historyBeforeLastTurn != null &&
+          _historyBeforeLastTurn!.isNotEmpty) {
+        // Pass a defensive copy because startChat mutates the list it receives.
+        _chatSession = _model!.startChat(
+          history: List<Content>.from(_historyBeforeLastTurn!),
+        );
+      } else {
+        _chatSession = null;
+      }
+      _sendMessage(overrideText: lastUserMsg.text);
     }
   }
 
@@ -562,6 +582,7 @@ class _HomePageState extends State<HomePage> {
       _imageBytes = null;
       _messages = [];
       _chatSession = null;
+      _historyBeforeLastTurn = null;
       _hasInitialGeneration = false;
       _textController.clear();
       _isLoading = false;
@@ -687,7 +708,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.send),
-                    onPressed: _canSendMessage ? _sendMessage : null,
+                    onPressed: _canSendMessage ? () => _sendMessage() : null,
                     tooltip: '送信',
                   ),
                 ],

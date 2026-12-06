@@ -1961,4 +1961,247 @@ void main() {
     final textField = tester.widget<TextField>(find.byType(TextField));
     expect(textField.enabled, isTrue);
   });
+
+  testWidgets(
+      'Regenerating a follow-up turn rewinds ChatSession history and does not duplicate the prior turn in API payload',
+      (WidgetTester tester) async {
+    final generateBodies = <Map<String, dynamic>>[];
+    var generateCount = 0;
+
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        return _filesUploadSuccessResponse(name: 'files/rewind-1');
+      }
+      if (_isGenerateRequest(request)) {
+        generateCount++;
+        generateBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return switch (generateCount) {
+          1 => _geminiSuccessResponse('初回のAltテキスト'),
+          2 => _geminiSuccessResponse('1回目の短縮回答'),
+          3 => _geminiSuccessResponse('再生成された短縮回答'),
+          4 => _geminiSuccessResponse('英語版の回答'),
+          _ => _geminiSuccessResponse('再生成された英語版'),
+        };
+      }
+      return http.Response('{}', 200);
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+
+    // Turn 1: Initial generation
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+    expect(find.text('初回のAltテキスト'), findsOneWidget);
+
+    // Turn 2: First follow-up
+    await tester.enterText(find.byType(TextField), 'もっと短く');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.text('1回目の短縮回答'), findsOneWidget);
+
+    // Regenerate Turn 2
+    await tester.tap(find.byTooltip('回答を再生成'));
+    await tester.pumpAndSettle();
+    expect(find.text('1回目の短縮回答'), findsNothing);
+    expect(find.text('再生成された短縮回答'), findsOneWidget);
+
+    expect(generateBodies, hasLength(3));
+    final regenTurn2Contents =
+        generateBodies[2]['contents'] as List<dynamic>;
+    expect(regenTurn2Contents, hasLength(3));
+    expect(regenTurn2Contents[0]['role'], 'user');
+    expect(regenTurn2Contents[1]['role'], 'model');
+    expect(regenTurn2Contents[1]['parts'][0]['text'], '初回のAltテキスト');
+    expect(regenTurn2Contents[2]['role'], 'user');
+    expect(regenTurn2Contents[2]['parts'][0]['text'], 'もっと短く');
+
+    // Turn 3: Second follow-up + regenerate Turn 3
+    await tester.enterText(find.byType(TextField), '英語にして');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.text('英語版の回答'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('回答を再生成'));
+    await tester.pumpAndSettle();
+    expect(find.text('英語版の回答'), findsNothing);
+    expect(find.text('再生成された英語版'), findsOneWidget);
+
+    expect(generateBodies, hasLength(5));
+    final regenTurn3Contents =
+        generateBodies[4]['contents'] as List<dynamic>;
+    expect(regenTurn3Contents, hasLength(5));
+    expect(regenTurn3Contents[2]['parts'][0]['text'], 'もっと短く');
+    expect(regenTurn3Contents[3]['parts'][0]['text'], '再生成された短縮回答');
+    expect(regenTurn3Contents[4]['parts'][0]['text'], '英語にして');
+  });
+
+  testWidgets(
+      'Regenerating a failed follow-up turn preserves prior session history without losing initial turn',
+      (WidgetTester tester) async {
+    final generateBodies = <Map<String, dynamic>>[];
+    var generateCount = 0;
+
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        return _filesUploadSuccessResponse(name: 'files/failed-followup-1');
+      }
+      if (_isGenerateRequest(request)) {
+        generateCount++;
+        generateBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        if (generateCount == 1) {
+          return _geminiSuccessResponse('初回のAltテキスト');
+        }
+        if (generateCount == 2) {
+          return http.Response('Server Error', 500);
+        }
+        return _geminiSuccessResponse('失敗後の再生成成功');
+      }
+      return http.Response('{}', 200);
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'もっと短く');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('（詳細: HTTP 500）'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('回答を再生成'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('失敗後の再生成成功'), findsOneWidget);
+    expect(generateBodies, hasLength(3));
+    final retriedContents = generateBodies[2]['contents'] as List<dynamic>;
+    expect(retriedContents, hasLength(3));
+    expect(retriedContents[0]['role'], 'user');
+    expect(retriedContents[1]['role'], 'model');
+    expect(retriedContents[1]['parts'][0]['text'], '初回のAltテキスト');
+    expect(retriedContents[2]['role'], 'user');
+    expect(retriedContents[2]['parts'][0]['text'], 'もっと短く');
+  });
+
+  testWidgets(
+      'Regenerating a follow-up preserves unsent draft text in the input field',
+      (WidgetTester tester) async {
+    final generateBodies = <Map<String, dynamic>>[];
+    var generateCount = 0;
+    final regenCompleter = Completer<http.Response>();
+
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        return _filesUploadSuccessResponse(name: 'files/draft-1');
+      }
+      if (_isGenerateRequest(request)) {
+        generateCount++;
+        generateBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        if (generateCount == 1) {
+          return _geminiSuccessResponse('初回のAltテキスト');
+        }
+        if (generateCount == 2) {
+          return _geminiSuccessResponse('最初の短縮回答');
+        }
+        return regenCompleter.future;
+      }
+      return http.Response('{}', 200);
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'もっと短く');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+
+    // User types a draft in the input field before regenerating the previous turn
+    await tester.enterText(find.byType(TextField), '書きかけの下書き');
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('回答を再生成'));
+    await tester.pump();
+    await tester.pump();
+
+    // Draft is preserved while loading
+    final textFieldDuringLoad =
+        tester.widget<TextField>(find.byType(TextField));
+    expect(textFieldDuringLoad.controller?.text, '書きかけの下書き');
+
+    regenCompleter.complete(_geminiSuccessResponse('再生成された短縮回答'));
+    await tester.pumpAndSettle();
+
+    // Draft is still preserved after regeneration finishes
+    final textFieldAfter = tester.widget<TextField>(find.byType(TextField));
+    expect(textFieldAfter.controller?.text, '書きかけの下書き');
+    expect(find.text('再生成された短縮回答'), findsOneWidget);
+
+    // Regenerated request sent the original follow-up prompt, not the draft
+    final regenContents = generateBodies[2]['contents'] as List<dynamic>;
+    expect(regenContents, hasLength(3));
+    expect(regenContents[2]['parts'][0]['text'], 'もっと短く');
+  });
+
+  testWidgets(
+      'Sending literal initial-status strings as follow-ups does not reset session on regeneration',
+      (WidgetTester tester) async {
+    final generateBodies = <Map<String, dynamic>>[];
+    var generateCount = 0;
+
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        return _filesUploadSuccessResponse(name: 'files/literal-1');
+      }
+      if (_isGenerateRequest(request)) {
+        generateCount++;
+        generateBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return switch (generateCount) {
+          1 => _geminiSuccessResponse('初回のAltテキスト'),
+          2 => _geminiSuccessResponse('特殊文言1の初回回答'),
+          3 => _geminiSuccessResponse('特殊文言1の再生成回答'),
+          4 => _geminiSuccessResponse('特殊文言2の初回回答'),
+          _ => _geminiSuccessResponse('特殊文言2の再生成回答'),
+        };
+      }
+      return http.Response('{}', 200);
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+    expect(find.text('初回のAltテキスト'), findsOneWidget);
+
+    // Follow-up 1: exact literal '画像の代替テキストを生成中...'
+    await tester.enterText(find.byType(TextField), '画像の代替テキストを生成中...');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.text('特殊文言1の初回回答'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('回答を再生成'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('初回のAltテキスト'), findsOneWidget);
+    expect(find.text('特殊文言1の再生成回答'), findsOneWidget);
+    final regen1Contents = generateBodies[2]['contents'] as List<dynamic>;
+    expect(regen1Contents, hasLength(3));
+    expect(regen1Contents[1]['parts'][0]['text'], '初回のAltテキスト');
+    expect(regen1Contents[2]['parts'][0]['text'], '画像の代替テキストを生成中...');
+
+    // Follow-up 2: exact literal 'カスタム指示を実行中...'
+    await tester.enterText(find.byType(TextField), 'カスタム指示を実行中...');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.text('特殊文言2の初回回答'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('回答を再生成'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('初回のAltテキスト'), findsOneWidget);
+    expect(find.text('特殊文言1の再生成回答'), findsOneWidget);
+    expect(find.text('特殊文言2の再生成回答'), findsOneWidget);
+    final regen2Contents = generateBodies[4]['contents'] as List<dynamic>;
+    expect(regen2Contents, hasLength(5));
+    expect(regen2Contents[3]['parts'][0]['text'], '特殊文言1の再生成回答');
+    expect(regen2Contents[4]['parts'][0]['text'], 'カスタム指示を実行中...');
+  });
 }
