@@ -2,7 +2,10 @@ package com.example.my_alt_generator
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorSpace
+import android.graphics.Paint
 import androidx.exifinterface.media.ExifInterface
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -22,6 +25,8 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -549,6 +554,161 @@ class ImageNormalizerTest {
         assertEquals(20, decoded.height)
         val topLeftPixel = decoded.getPixel(5, 5)
         assertTrue(Color.red(topLeftPixel) > 180 && Color.blue(topLeftPixel) < 80)
+    }
+
+    @Test
+    fun normalizesWideGamutDisplayP3ImageToSrgbWithoutIccpChunk() {
+        val cacheDir = tempFolder.newFolder("cache")
+        val displayP3 = ColorSpace.get(ColorSpace.Named.DISPLAY_P3)
+        val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
+
+        val src = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888, false, displayP3)
+        val p3Color = Color.pack(0.35f, 0.75f, 0.20f, 1.0f, displayP3)
+        src.eraseColor(p3Color)
+        val p3File = File(cacheDir, "display_p3.png")
+        p3File.outputStream().use { out ->
+            src.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        src.recycle()
+
+        val probe = BitmapFactory.decodeFile(p3File.absolutePath)
+        assertNotNull(probe)
+        assertEquals(displayP3, probe.colorSpace)
+        probe.recycle()
+
+        val webpBytes = ImageNormalizer.normalizeToWebp(
+            sourcePath = p3File.absolutePath,
+            cacheDir = cacheDir,
+            maxDimension = 1536,
+            quality = 100,
+        )
+
+        assertTrue(isValidWebpContainer(webpBytes))
+        assertTrue(hasOnlyWhitelistedStaticWebpChunks(webpBytes))
+
+        val decoded = BitmapFactory.decodeByteArray(webpBytes, 0, webpBytes.size)
+        assertNotNull(decoded)
+        assertEquals(srgb, decoded.colorSpace)
+
+        val expectedSrgb = ColorSpace.connect(displayP3, srgb).transform(0.35f, 0.75f, 0.20f)
+        val expectedR = (expectedSrgb[0].coerceIn(0f, 1f) * 255f).roundToInt()
+        val expectedG = (expectedSrgb[1].coerceIn(0f, 1f) * 255f).roundToInt()
+        val expectedB = (expectedSrgb[2].coerceIn(0f, 1f) * 255f).roundToInt()
+
+        val pixel = decoded.getPixel(32, 32)
+        assertTrue(
+            "Expected sRGB-converted R near $expectedR (< 55) but got ${Color.red(pixel)}",
+            abs(Color.red(pixel) - expectedR) <= 25 && Color.red(pixel) < 55,
+        )
+        assertTrue(
+            "Expected sRGB-converted G near $expectedG but got ${Color.green(pixel)}",
+            abs(Color.green(pixel) - expectedG) <= 25,
+        )
+        assertTrue(
+            "Expected sRGB-converted B near $expectedB but got ${Color.blue(pixel)}",
+            abs(Color.blue(pixel) - expectedB) <= 25,
+        )
+        decoded.recycle()
+    }
+
+    @Test
+    fun doesNotPassthroughSmallNonWebpWhenSmallerThanEncodedWebp() {
+        val cacheDir = tempFolder.newFolder("cache")
+        val minimalGif = byteArrayOf(
+            0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80.toByte(), 0x00,
+            0x00, 0x00, 0x00, 0x00, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x21,
+            0xF9.toByte(), 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00,
+            0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x01, 0x44, 0x00, 0x3B,
+        )
+        val gifFile = File(cacheDir, "tiny.gif")
+        gifFile.writeBytes(minimalGif)
+
+        val out = ImageNormalizer.normalizeToWebp(
+            sourcePath = gifFile.absolutePath,
+            cacheDir = cacheDir,
+            maxDimension = 1536,
+            quality = 100,
+        )
+
+        assertTrue(isValidWebpContainer(out))
+        assertTrue(hasOnlyWhitelistedStaticWebpChunks(out))
+        assertFalse(minimalGif.contentEquals(out))
+    }
+
+    @Test
+    fun normalizesSubsampledRotatedHighResImageAndSafelyRecyclesIntermediateBitmaps() {
+        val cacheDir = tempFolder.newFolder("cache")
+        val highResFile = File(cacheDir, "high_res_rotated.jpg")
+        // 3200x1600 triggers inSampleSize = 2; ROTATE_90 creates distinct oriented & scaled bitmaps.
+        val src = Bitmap.createBitmap(3200, 1600, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.BLUE)
+        val redPaint = Paint().apply { color = Color.RED }
+        Canvas(src).drawRect(0f, 0f, 1600f, 800f, redPaint)
+        highResFile.outputStream().use { out ->
+            src.compress(Bitmap.CompressFormat.JPEG, 95, out)
+        }
+        src.recycle()
+
+        val exif = ExifInterface(highResFile.absolutePath)
+        exif.setAttribute(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_ROTATE_90.toString(),
+        )
+        exif.saveAttributes()
+
+        val webpBytes = ImageNormalizer.normalizeToWebp(
+            sourcePath = highResFile.absolutePath,
+            cacheDir = cacheDir,
+            maxDimension = 1536,
+            quality = 80,
+        )
+
+        assertTrue(isValidWebpContainer(webpBytes))
+        assertTrue(hasOnlyWhitelistedStaticWebpChunks(webpBytes))
+        val decoded = BitmapFactory.decodeByteArray(webpBytes, 0, webpBytes.size)
+        assertNotNull(decoded)
+        assertEquals(768, decoded.width)
+        assertEquals(1536, decoded.height)
+        val rotatedTopRight = decoded.getPixel(600, 200)
+        assertTrue(Color.red(rotatedTopRight) > 180 && Color.blue(rotatedTopRight) < 80)
+        decoded.recycle()
+    }
+
+    @Test
+    fun throwsIoExceptionAndCleansUpEmptyOrTruncatedFilesInCacheDir() {
+        val cacheDir = tempFolder.newFolder("cache")
+
+        val emptyFile = File(cacheDir, "empty.jpg").apply { writeBytes(ByteArray(0)) }
+        var emptyThrew = false
+        try {
+            ImageNormalizer.normalizeToWebp(
+                sourcePath = emptyFile.absolutePath,
+                cacheDir = cacheDir,
+                maxDimension = 1536,
+                quality = 80,
+            )
+        } catch (_: IOException) {
+            emptyThrew = true
+        }
+        assertTrue(emptyThrew)
+        assertFalse(emptyFile.exists())
+
+        val truncatedHeaderFile = File(cacheDir, "truncated.webp").apply {
+            writeBytes("RIFF\u0004\u0000\u0000\u0000WEB".toByteArray(Charsets.US_ASCII))
+        }
+        var truncatedThrew = false
+        try {
+            ImageNormalizer.normalizeToWebp(
+                sourcePath = truncatedHeaderFile.absolutePath,
+                cacheDir = cacheDir,
+                maxDimension = 1536,
+                quality = 80,
+            )
+        } catch (_: IOException) {
+            truncatedThrew = true
+        }
+        assertTrue(truncatedThrew)
+        assertFalse(truncatedHeaderFile.exists())
     }
 
     private fun writeSolidBitmap(
