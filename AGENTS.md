@@ -2,12 +2,21 @@
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues (`shodoi/alt-assistant-app`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues (`shodoi/alt-assistant-app`) via the `gh` CLI (e.g. `gh issue list`, `gh issue view <number>`).
 
 ### Triage labels
 
-Default triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+Default triage labels on `shodoi/alt-assistant-app`:
+
+- `needs-triage`: Maintainer needs to evaluate this issue.
+- `needs-info`: Waiting on reporter for more information.
+- `ready-for-agent`: Fully specified, ready for an AFK agent.
+- `ready-for-human`: Requires human implementation.
+- `wontfix`: This will not be worked on.
 
 ### Domain docs
 
-single-context (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+Single-context domain documentation at the repository root:
+
+- `GLOSSARY.md`: Canonical domain terminology and avoided terms.
+- `docs/adr/`: Architecture Decision Records (ADRs) documenting key technical decisions and invariants.

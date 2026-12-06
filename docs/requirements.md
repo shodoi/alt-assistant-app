@@ -1,65 +1,69 @@
-Requirements: AltText Generator Mobile
-1. Project Overview
-A mobile application that selects an image from the library and generates descriptive Alt text using the Gemini API. It supports conversational refinement and clipboard copying.
+# 要件・現行仕様書: Alt 生成くん (Alt Assistant App)
 
-2. Technical Requirements
-Platform: Flutter (Dart) or React Native (Expo)
+> 本ドキュメントは現行実装（`gemini-4-hydrogen` / Android 専用 / ネイティブ Lossy WebP 正規化 / Gemini Files API 連携 / 悪通信耐性強化後）に合わせて更新された仕様書です。用語は [GLOSSARY.md](../GLOSSARY.md) に準拠しています。
 
-AI Model: gemini-2.5-flash
+## 1. プロジェクト概要
 
-Core Libraries:
+「Alt 生成くん (Alt Assistant App)」は、ユーザーが選択または撮影した**元画像**を Android ネイティブで**アップロード用画像**へ正規化し、Gemini API / Gemini Files API を用いて**代替テキスト**を生成する Android 専用モバイルアプリケーションです。生成後は**追加指示**による対話的な調整や、ワンタップでのクリップボードコピーを行えます。
 
-Image Picker: For library access.
+## 2. 技術要件
 
-Generative AI SDK: To communicate with Gemini.
+- **プラットフォーム**: Flutter (Dart) + Kotlin（Android 専用・リリースビルドは `arm64-v8a` 単一 ABI、R8 縮小・難読化・Dart デバッグシンボル分離）
+- **AI モデル**: `gemini-4-hydrogen`（`AppConfig.modelName`）
+- **主要ライブラリ / ネイティブ構成**:
+  - `image_picker`: ギャラリー選択およびカメラ撮影による**元画像**の取得
+  - Android ネイティブ `ImageNormalizer`（`MethodChannel`: `com.example.my_alt_generator/image_normalizer` / `androidx.exifinterface:exifinterface`）: **元画像**から回転補正・長辺 `1536px` 以下への縮小・Lossy WebP（品質 `80`）化・EXIF/XMP/ICC 等メタデータ完全除去を一発で行い、**アップロード用画像**（`image/webp`）を生成
+  - `google_generative_ai` & `GeminiFilesClient`: Gemini Files API（`/upload/v1beta/files?uploadType=media`）へ**アップロード用画像**を 1 回アップロードし、取得した URI を `FilePart` としてチャットセッション内で再利用
+  - `cronet_http` / `http`: Android 上の `CronetClient`（HTTP/2・HTTP/3(QUIC)・接続再利用・システムプロキシ対応、非対応端末では永続 `IOClient` へ自動フォールバック）、30 秒タイムアウト・キャンセル可能な `Abortable` リクエスト、一時障害（HTTP 429/502/503/504 および通信例外）に対する最大 2 回リトライ（500ms / 1500ms）
+  - `flutter_secure_storage`: Gemini API キーおよびカスタム初期プロンプトの端末内暗号化保存
 
-Secure Storage: To save the API Key locally.
+## 3. 主要機能とユーザーフロー
 
-3. Key Features & User Flow
-Initial Setup:
+### 3.1 初期設定（`SettingsPage`: `/settings`）
 
-User navigates to the Settings page to input and save their Gemini API Key.
+1. ユーザーは設定画面で Gemini API キーを入力し、「Save API Key」から検証付きで保存する（`generateContent('test')` による検証成功後に暗号化ストレージへ保存）。
+2. 使用モデル（`AppConfig.modelName`）を確認できる（読み取り専用）。
+3. 必要に応じてカスタム初期プロンプト（最大 `1000` 文字、`AppConfig.maxPromptLength`）を保存・リセットできる。未設定時はデフォルト初期プロンプト（`AppConfig.initialPromptDefault`）が使用される。
 
-Image Selection:
+### 3.2 元画像の選択・撮影とアップロード用画像への正規化（`HomePage`: `/`）
 
-User taps a button to pick an image from the gallery.
+1. ユーザーは中央の「タップして画像を選択」エリアまたは下部入力バーの「画像を選択」ボタンからボトムシートを開き、「ライブラリから選択」または「カメラで撮影」を選ぶ。
+2. 選択された**元画像**は Android ネイティブ処理で**アップロード用画像**（メタデータ除去済み静止画 Lossy WebP）へ正規化され、処理後にキャッシュ内の**元画像**一時ファイルは削除される。正規化に失敗した場合は**元画像**へのフォールバックは行わずエラーを表示し、直前の画像・チャット状態を保持する。
+3. 正規化後の**アップロード用画像**がプレビュー表示される（タップで全画面 `Hero` プレビュー表示）。
 
-Display the selected image preview.
+### 3.3 代替テキストの生成（明示的トリガー）
 
-Alt Text Generation:
+1. プレビュー表示後、会話履歴が空の間は生成ボタン（「Altテキストを生成」、カスタム初期プロンプト設定時は「指示を実行」）が表示される。
+2. ユーザーが生成ボタンをタップすると、必要に応じて**アップロード用画像**を Gemini Files API へ 1 回アップロードし、初期プロンプトとファイル URI を送信して**代替テキスト**を生成する（AI 応答中の `**` 装飾は除去してプレーンテキスト化する）。
 
-Once an image is selected, the app automatically sends the image to Gemini with the prompt: "Generate a concise and accurate Alt text for this image for accessibility purposes."
+### 3.4 追加指示による対話的洗練と再生成
 
-Chat Refinement:
+1. 生成された**代替テキスト**およびユーザー指示はチャット形式のバブルで表示される。
+2. ユーザーは下部の入力欄（「追加の指示を入力...」、最大 `1000` 文字）から**追加指示**を送信し、同じ**アップロード用画像**の文脈を保ったまま内容を調整できる（初回アップロード済み URI を再利用するため画像の再アップロードは発生しない）。
+3. 直近のユーザー発言には「回答を再生成」アイコンが表示され、最新のやり取りをやり直せる。
 
-The generated text is displayed in a chat-like bubble.
+### 3.5 テキスト選択・クリップボードコピー・リセット
 
-User can type additional instructions (e.g., "Make it more professional" or "Mention the colors") to refine the text.
+1. 各チャットバブルの本文は `SelectableText` により部分選択・コピーが可能であり、AI 応答バブルにはワンタップで全文をコピーする「Copy」ボタンを備える。
+2. AppBar の「リセット」ボタン、画像差し替え、API キー変更、画面離脱時には、進行中の HTTP 通信を即時中断し、アップロード済み Gemini ファイルをバックグラウンドでベストエフォート削除する。
 
-Copy to Clipboard:
+## 4. UI 構成
 
-A "Copy" button allows the user to copy the final text with one tap.
+- **HomePage (`/`)**:
+  - **AppBar**: タイトル「Alt 生成くん」、リセットボタン（画像または履歴があるとき）、設定ボタン
+  - **画像プレビュー領域**: 未選択時は「タップして画像を選択」、選択後は高さ `200px` の**アップロード用画像**プレビュー（右下ズームアイコン付き、タップで全画面表示）
+  - **生成ボタン**: 会話履歴が空かつ画像選択済みの場合に「Altテキストを生成」または「指示を実行」を表示
+  - **チャット履歴領域**: ユーザー・AI バブル一覧（`SelectableText`、AI 応答に「Copy」、直近ユーザー発言に「回答を再生成」）
+  - **進捗・ステータス表示**: 「画像を準備中...」「画像をアップロード中...」「Altテキストを生成中...」等の処理段階と `LinearProgressIndicator`
+  - **入力バー**: 画像選択ボタン、**追加指示**用 `TextField`、送信ボタン
+- **SettingsPage (`/settings`)**:
+  - **API Key カード**: 伏せ字入力欄と「Save API Key」ボタン
+  - **使用モデル カード**: `AppConfig.modelName` の読み取り専用表示
+  - **カスタム初期プロンプト カード**: 複数行入力欄、「プロンプトを保存」ボタン、「リセット」ボタン
 
-4. UI Structure
-Home/Generator Page:
+## 5. 実装・運用上の不変条件と初期 MVP からの変遷
 
-ImagePreviewWidget: Large area showing the selected image.
-
-ChatHistoryWidget: List of AI responses and user instructions.
-
-InputBar: Text field and "Send" button.
-
-ActionButton: "Pick Image" and "Copy Text".
-
-Settings Page:
-
-TextField: For API Key entry.
-
-SaveButton: To persist the key using secure storage.
-
-5. Implementation Notes
-Handle API errors gracefully (e.g., invalid key, no internet).
-
-Ensure the image is resized/compressed if necessary before sending to the API.
-
-Keep the UI clean and minimalist.
+- **エラー耐性と機密保護**: エラーは 6 区分（タイムアウト / 通信エラー / API キー無効 / サーバー混雑 / 安全性ポリシー / その他）へ分類して日本語で案内し、技術詳細内の API キー等の機密情報はマスクする。
+- **プライバシー・メタデータ分離**: アップロード用画像バイナリには EXIF 等のメタデータを残さず、将来のメタデータ活用時は元画像からのテキスト抽出として責務分離する（`docs/adr/` 参照）。
+- **初期 MVP メモからの主な変更点**:
+  - 初期 MVP 案では `gemini-2.5-flash`、ギャラリー選択のみ、画像選択直後の自動生成、英語固定プロンプトを想定していたが、現行実装では `gemini-4-hydrogen`・カメラ撮影対応・明示的な生成ボタンとカスタム初期プロンプト・Android ネイティブ WebP 正規化・Files API / Cronet 連携を採用している。
