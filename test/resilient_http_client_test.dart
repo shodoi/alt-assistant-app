@@ -504,5 +504,54 @@ void main() {
         expect(transport.isClosed, isFalse);
       },
     );
+
+    testWidgets(
+      'TimeoutAbortingHttpClient.close() and ScopedHttpClient.dispose() do NOT close shared baseClient',
+      (WidgetTester tester) async {
+        final transport = AbortObservingHttpClient(
+          (request, bytes, trigger) async =>
+              http.StreamedResponse(Stream.value('ok'.codeUnits), 200),
+        );
+
+        final directClient = createResilientHttpClient(baseClient: transport);
+        directClient.close();
+        expect(transport.isClosed, isFalse);
+        expect(transport.closeCount, 0);
+
+        final managed = ManagedHttpClient(
+          baseClient: transport,
+          ownsBaseClient: true,
+        );
+        final scopeA = ScopedHttpClient(managedClient: managed);
+        final scopeB = ScopedHttpClient(managedClient: managed);
+
+        scopeA.dispose();
+        await tester.pump();
+
+        expect(transport.isClosed, isFalse);
+        expect(transport.closeCount, 0);
+
+        // Shared baseClient remains usable from another ScopedHttpClient.
+        final res = await scopeB.client.get(Uri.https('example.com', '/alive'));
+        expect(res.statusCode, 200);
+        expect(res.body, 'ok');
+        expect(scopeB.lastResponseStatusCode, 200);
+
+        // DELETE does not clobber the previous non-DELETE lastResponseStatusCode.
+        final delRes = await scopeB.client.delete(
+          Uri.https('example.com', '/v1beta/files/keep-status'),
+        );
+        expect(delRes.statusCode, 200);
+        expect(scopeB.lastResponseStatusCode, 200);
+
+        scopeB.dispose();
+        expect(transport.isClosed, isFalse);
+
+        managed.dispose();
+        await tester.pump();
+        expect(transport.isClosed, isTrue);
+        expect(transport.closeCount, 1);
+      },
+    );
   });
 }

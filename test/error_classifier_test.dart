@@ -232,5 +232,49 @@ void main() {
       expect(http403WithSafety.category, ErrorCategory.invalidApiKey);
       expect(http403WithSafety.detailLabel, 'HTTP 403');
     });
+
+    test(
+        'evaluates HTTP 429 and 5xx before safety keyword when body mentions safety',
+        () {
+      final http500WithSafety = classifyError(
+        ServerException('Internal error in safety classifier backend'),
+        httpStatusCode: 500,
+      );
+      expect(http500WithSafety.category, ErrorCategory.serverTemporary);
+      expect(http500WithSafety.detailLabel, 'HTTP 500');
+
+      final http503WithSafety = classifyError(
+        ServerException('Upstream safety check service unavailable'),
+        httpStatusCode: 503,
+      );
+      expect(http503WithSafety.category, ErrorCategory.serverTemporary);
+      expect(http503WithSafety.detailLabel, 'HTTP 503');
+
+      final http429WithSafety = classifyError(
+        ServerException('Quota exceeded for safety evaluation'),
+        httpStatusCode: 429,
+      );
+      expect(http429WithSafety.category, ErrorCategory.serverTemporary);
+      expect(http429WithSafety.detailLabel, 'HTTP 429');
+
+      final structured500WithSafety = classifyError(
+        GenerativeAIException('Server Error [500]: safety subsystem failure'),
+      );
+      expect(structured500WithSafety.category, ErrorCategory.serverTemporary);
+      expect(structured500WithSafety.detailLabel, 'HTTP 500');
+
+      final structured503WithSafety = classifyError(
+        Exception('HTTP 503 while reaching safety endpoint'),
+      );
+      expect(structured503WithSafety.category, ErrorCategory.serverTemporary);
+      expect(structured503WithSafety.detailLabel, 'HTTP 503');
+
+      final http200SafetyBlock = classifyError(
+        GenerativeAIException('Response was blocked due to safety'),
+        httpStatusCode: 200,
+      );
+      expect(http200SafetyBlock.category, ErrorCategory.safety);
+      expect(http200SafetyBlock.detailLabel, 'SAFETY');
+    });
   });
 }
