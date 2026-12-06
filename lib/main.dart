@@ -10,7 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'config.dart';
 import 'error_classifier.dart';
 import 'gemini_files_client.dart';
-import 'image_mime.dart';
+import 'image_normalizer.dart';
 import 'resilient_http_client.dart';
 
 void main() {
@@ -551,7 +551,6 @@ class _HomePageState extends State<HomePage> {
   late final GeminiFilesClient _filesClient;
 
   Uint8List? _imageBytes;
-  String? _imageMimeType;
   UploadedGeminiFile? _uploadedFile;
   List<ChatMessage> _messages = [];
   bool _isLoading = false;
@@ -664,27 +663,40 @@ class _HomePageState extends State<HomePage> {
 
     if (source == null) return;
 
-    final pickedFile = await _picker.pickImage(
-      source: source,
-      maxWidth: AppConfig.imageMaxWidth,
-      maxHeight: AppConfig.imageMaxHeight,
-      imageQuality: AppConfig.imageQuality,
-    );
-    if (pickedFile != null) {
-      final bytes = await pickedFile.readAsBytes();
-      if (!mounted) return;
-      _operationId++;
-      _http.cancelActiveRequests();
+    final pickedFile = await _picker.pickImage(source: source);
+    if (pickedFile == null || !mounted) return;
+
+    final opId = ++_operationId;
+    _http.cancelActiveRequests();
+    setState(() {
+      _isLoading = true;
+      _statusMessage = '画像を準備中...';
+    });
+
+    try {
+      final webpBytes = await ImageNormalizer.normalizeToWebp(pickedFile.path);
+      if (!mounted || _operationId != opId) return;
       _discardUploadedFile();
       setState(() {
-        _imageBytes = bytes;
-        _imageMimeType = detectImageMimeType(bytes);
+        _imageBytes = webpBytes;
         _messages = [];
         _chatSession = null;
         _hasInitialGeneration = false;
         _isLoading = false;
         _statusMessage = '';
       });
+    } catch (e) {
+      if (!mounted || _operationId != opId) return;
+      debugPrint('Error normalizing image: $e');
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('画像の読み込みに失敗しました。別の画像をお試しください。'),
+          ),
+        );
+    } finally {
+      _clearLoadingIfCurrent(opId);
     }
   }
 
@@ -705,11 +717,10 @@ class _HomePageState extends State<HomePage> {
 
     final bytes = _imageBytes;
     if (bytes == null) return null;
-    final mimeType = _imageMimeType ?? detectImageMimeType(bytes);
 
     final uploaded = await _filesClient.uploadImage(
       bytes: bytes,
-      mimeType: mimeType,
+      mimeType: 'image/webp',
       apiKey: apiKey,
     );
 
@@ -1012,7 +1023,6 @@ class _HomePageState extends State<HomePage> {
     _discardUploadedFile();
     setState(() {
       _imageBytes = null;
-      _imageMimeType = null;
       _messages = [];
       _chatSession = null;
       _hasInitialGeneration = false;
