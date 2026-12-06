@@ -1,0 +1,12 @@
+# Copy this file to android/key.properties (ignored by Git) and fill in your
+# release signing credentials, or provide the corresponding ANDROID_*
+# environment variables (which take precedence over key.properties).
+#
+# Optional: override default Application ID ("com.shodoi.alt_assistant_app").
+# Equivalent environment variable: ANDROID_APPLICATION_ID
+# applicationId=com.shodoi.alt_assistant_app
+
+storeFile=/path/to/upload-keystore.jks
+storePassword=your-keystore-password
+keyAlias=upload
+keyPassword=your-key-password
