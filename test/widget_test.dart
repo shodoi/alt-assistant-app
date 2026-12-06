@@ -2509,4 +2509,115 @@ void main() {
     expect(find.text('Settings'), findsNothing);
     expect(find.text('Save API Key'), findsNothing);
   });
+
+  testWidgets(
+      'Follow-up after failed initial generation includes FilePart without re-uploading',
+      (WidgetTester tester) async {
+    final uploadRequests = <http.Request>[];
+    final generateRequests = <http.Request>[];
+    var generateCount = 0;
+
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        uploadRequests.add(request);
+        return _filesUploadSuccessResponse(name: 'files/failed-init-1');
+      }
+      if (_isGenerateRequest(request)) {
+        generateRequests.add(request);
+        generateCount++;
+        if (generateCount == 1) {
+          return http.Response('Server Error', 500);
+        }
+        if (generateCount == 2) {
+          return _geminiSuccessResponse('青い空');
+        }
+        return _geminiSuccessResponse('Blue sky');
+      }
+      return http.Response('{}', 200);
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+    await tester.tap(find.text('代替テキストを生成'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('（詳細: HTTP 500）'), findsOneWidget);
+    expect(uploadRequests, hasLength(1));
+    expect(generateRequests, hasLength(1));
+
+    // Send a follow-up instruction directly instead of tapping regenerate.
+    await tester.enterText(find.byType(TextField), '10文字以内で説明して');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+
+    expect(uploadRequests, hasLength(1));
+    expect(generateRequests, hasLength(2));
+    expect(
+      generateRequests[1].body,
+      contains('https://generativelanguage.googleapis.com/v1beta/files/failed-init-1'),
+    );
+    expect(generateRequests[1].body, contains('10文字以内で説明して'));
+    expect(find.text('青い空'), findsOneWidget);
+
+    // Next follow-up continues the established session without re-uploading.
+    await tester.enterText(find.byType(TextField), '英語にして');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+
+    expect(uploadRequests, hasLength(1));
+    expect(generateRequests, hasLength(3));
+    expect(find.text('Blue sky'), findsOneWidget);
+  });
+
+  testWidgets(
+      'HomePage syncs API key and custom prompt after returning from initial /settings redirect',
+      (WidgetTester tester) async {
+    _setMockStorage(const {});
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        return _filesUploadSuccessResponse();
+      }
+      return _geminiSuccessResponse('ok');
+    });
+
+    await tester.pumpWidget(AltTextGeneratorApp(httpClient: mockClient));
+    await tester.pumpAndSettle();
+
+    // Redirected to SettingsPage on launch when API key is missing.
+    expect(find.widgetWithText(AppBar, '設定'), findsOneWidget);
+
+    // Save both API key and custom prompt, then return to HomePage.
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Gemini API キー'),
+      'initial-api-key',
+    );
+    await tester.tap(find.text('API キーを保存'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (w) =>
+            w is TextField &&
+            w.decoration?.hintText == 'ここにカスタムプロンプトを入力...',
+      ),
+      '英語で説明して',
+    );
+    await tester.ensureVisible(find.text('プロンプトを保存'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('プロンプトを保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('プロンプトを保存しました'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // Returning from initial /settings redirect should have synced _customPrompt
+    // without re-opening SettingsPage.
+    expect(find.text('Alt 生成くん'), findsOneWidget);
+    await _selectTestImage(tester);
+    expect(find.text('指示を実行'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsNothing);
+  });
 }

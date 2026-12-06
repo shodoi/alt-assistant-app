@@ -59,12 +59,22 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  void _showSnackBar(String message, {Color? backgroundColor}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: backgroundColor,
+        ),
+      );
+  }
+
   Future<void> _saveApiKey() async {
     final newKey = _apiKeyController.text.trim();
     if (newKey.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('API キーを入力してください')),
-      );
+      _showSnackBar('API キーを入力してください');
       return;
     }
 
@@ -78,18 +88,16 @@ class _SettingsPageState extends State<SettingsPage> {
         httpClient: _http.client,
       );
       await model.generateContent([Content.text('test')]);
+      if (!mounted) return;
 
       await widget.settingsRepository.writeApiKey(newKey);
+      if (!mounted) return;
 
-      if (mounted) {
-        FocusScope.of(context).unfocus();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('API キーを確認し、保存しました'),
-            backgroundColor: Colors.green,
-          ),
-        );
-      }
+      FocusScope.of(context).unfocus();
+      _showSnackBar(
+        'API キーを確認し、保存しました',
+        backgroundColor: Colors.green,
+      );
     } on RequestCancelledException {
       // Cancelled on dispose; do not surface an error snackbar.
     } catch (e) {
@@ -102,14 +110,7 @@ class _SettingsPageState extends State<SettingsPage> {
         'Error verifying API key: '
         '${maskSecrets(e.toString(), secretApiKey: newKey)}',
       );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(classified.format()),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      _showSnackBar(classified.format(), backgroundColor: Colors.red);
     } finally {
       if (mounted) {
         setState(() {
@@ -119,17 +120,24 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _saveCustomPrompt() async {
+    final text = _promptController.text.trim();
+    if (text.length > AppConfig.maxPromptLength) {
+      _showSnackBar('プロンプトが長すぎます');
+      return;
+    }
+
+    await widget.settingsRepository.writeCustomPrompt(text);
+    _showSnackBar('プロンプトを保存しました');
+  }
+
   Future<void> _resetCustomPrompt() async {
     await widget.settingsRepository.deleteCustomPrompt();
     if (!mounted) return;
     setState(() {
       _promptController.clear();
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('デフォルトに戻しました'),
-      ),
-    );
+    _showSnackBar('デフォルトに戻しました');
   }
 
   @override
@@ -372,31 +380,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 children: [
                                   Expanded(
                                     child: FilledButton.icon(
-                                      onPressed: () async {
-                                        final text =
-                                            _promptController.text.trim();
-                                        if (text.length >
-                                            AppConfig.maxPromptLength) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            const SnackBar(
-                                              content: Text('プロンプトが長すぎます'),
-                                            ),
-                                          );
-                                          return;
-                                        }
-
-                                        await widget.settingsRepository
-                                            .writeCustomPrompt(text);
-                                        if (context.mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            const SnackBar(
-                                              content: Text('プロンプトを保存しました'),
-                                            ),
-                                          );
-                                        }
-                                      },
+                                      onPressed: _saveCustomPrompt,
                                       style: FilledButton.styleFrom(
                                         backgroundColor: Colors.amber.shade800,
                                         padding: const EdgeInsets.symmetric(

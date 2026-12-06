@@ -70,7 +70,7 @@ class _HomePageState extends State<HomePage> {
       httpClient: widget.httpClient,
     );
     _filesClient = GeminiFilesClient(httpClient: _http.client);
-    _checkApiKey();
+    _loadSettingsAndSyncClient();
   }
 
   void _scheduleFileDelete(UploadedGeminiFile file) {
@@ -106,17 +106,31 @@ class _HomePageState extends State<HomePage> {
     return true;
   }
 
-  Future<void> _checkApiKey() async {
+  Future<void> _openSettingsAndSync() async {
+    await Navigator.pushNamed(context, '/settings');
+    if (!mounted) return;
+    await _loadSettingsAndSyncClient(redirectIfMissing: false);
+  }
+
+  Future<void> _loadSettingsAndSyncClient({
+    bool redirectIfMissing = true,
+  }) async {
     final key = await widget.settingsRepository.readApiKey();
     final customPrompt = await widget.settingsRepository.readCustomPrompt();
     if (!mounted) return;
 
     if (key == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          Navigator.pushNamed(context, '/settings');
-        }
-      });
+      if (redirectIfMissing) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            unawaited(_openSettingsAndSync());
+          }
+        });
+      } else {
+        setState(() {
+          _customPrompt = customPrompt;
+        });
+      }
       return;
     }
 
@@ -134,6 +148,37 @@ class _HomePageState extends State<HomePage> {
       }
     });
     _initModel(key);
+  }
+
+  /// Reads stored credentials for an active request [opId], checks staleness,
+  /// and reconciles any API key change. Returns `null` if cancelled, stale, or
+  /// missing an API key.
+  Future<({String apiKey, String? customPrompt})?> _prepareActiveRequest({
+    required int opId,
+    bool includeCustomPrompt = false,
+    bool redirectIfMissing = false,
+  }) async {
+    final key = await widget.settingsRepository.readApiKey();
+    if (!mounted || _operationId != opId || _imageBytes == null) {
+      return null;
+    }
+    if (key == null) {
+      if (redirectIfMissing) {
+        _clearLoadingIfCurrent(opId);
+        await _openSettingsAndSync();
+      }
+      return null;
+    }
+
+    final customPrompt = includeCustomPrompt
+        ? await widget.settingsRepository.readCustomPrompt()
+        : null;
+    if (!mounted || _operationId != opId || _imageBytes == null) {
+      return null;
+    }
+
+    _reconcileApiKey(key);
+    return (apiKey: key, customPrompt: customPrompt);
   }
 
   void _initModel(String apiKey) {
@@ -351,21 +396,24 @@ class _HomePageState extends State<HomePage> {
     return uploaded;
   }
 
-  /// Sends [content] via [_chatSession] with abort-aware timeout, classified
-  /// error handling, and state updates.
+  /// Sends [content] via [session] with abort-aware timeout, classified
+  /// error handling, and state updates, committing [_chatSession] only on
+  /// success.
   Future<void> _sendChatRequest({
     required int opId,
     required String apiKey,
+    required ChatSession session,
     required Content content,
     required String errorLogPrefix,
     VoidCallback? onSuccess,
   }) async {
     try {
-      final response = await _chatSession!.sendMessage(content);
+      final response = await session.sendMessage(content);
 
       if (mounted && _operationId == opId) {
         final cleanedText = _cleanAiText(response.text ?? '応答がありません');
         setState(() {
+          _chatSession = session;
           _messages.add(ChatMessage(role: ChatRole.model, text: cleanedText));
           _isLoading = false;
           _statusMessage = '';
@@ -394,18 +442,14 @@ class _HomePageState extends State<HomePage> {
     });
 
     try {
-      final key = await widget.settingsRepository.readApiKey();
-      if (!mounted || _operationId != opId || _imageBytes == null) return;
-      if (key == null) {
-        _clearLoadingIfCurrent(opId);
-        Navigator.pushNamed(context, '/settings');
-        return;
-      }
-
-      final customPrompt = await widget.settingsRepository.readCustomPrompt();
-      if (!mounted || _operationId != opId || _imageBytes == null) return;
-
-      _reconcileApiKey(key);
+      final prepared = await _prepareActiveRequest(
+        opId: opId,
+        includeCustomPrompt: true,
+        redirectIfMissing: true,
+      );
+      if (prepared == null) return;
+      final key = prepared.apiKey;
+      final customPrompt = prepared.customPrompt;
 
       final isCustom = customPrompt != null && customPrompt.isNotEmpty;
       final prompt = isCustom ? customPrompt : AppConfig.initialPromptDefault;
@@ -435,13 +479,14 @@ class _HomePageState extends State<HomePage> {
       if (uploaded == null) return;
 
       _initModel(key);
-      _chatSession = _model!.startChat();
+      final session = _model!.startChat();
       _historyBeforeLastTurn = null;
       _hasInitialGeneration = true;
 
       await _sendChatRequest(
         opId: opId,
         apiKey: key,
+        session: session,
         content: Content.multi([
           TextPart(prompt),
           FilePart(uploaded.uri),
@@ -464,15 +509,9 @@ class _HomePageState extends State<HomePage> {
     });
 
     try {
-      final key = await widget.settingsRepository.readApiKey();
-      if (!mounted ||
-          _operationId != opId ||
-          _imageBytes == null ||
-          key == null) {
-        return;
-      }
-
-      _reconcileApiKey(key);
+      final prepared = await _prepareActiveRequest(opId: opId);
+      if (prepared == null) return;
+      final key = prepared.apiKey;
 
       final needsUpload = _chatSession == null && _uploadedFile == null;
 
@@ -486,7 +525,8 @@ class _HomePageState extends State<HomePage> {
 
       _scrollToBottom();
 
-      Content contentToSend;
+      final ChatSession session;
+      final Content contentToSend;
       if (_chatSession == null) {
         final uploaded = await _prepareUploadedFile(
           opId: opId,
@@ -498,20 +538,22 @@ class _HomePageState extends State<HomePage> {
         if (uploaded == null) return;
 
         _initModel(key);
-        _chatSession = _model!.startChat();
+        session = _model!.startChat();
         _historyBeforeLastTurn = null;
         contentToSend = Content.multi([
           TextPart(userMessage),
           FilePart(uploaded.uri),
         ]);
       } else {
-        _historyBeforeLastTurn = _chatSession!.history.toList();
+        session = _chatSession!;
+        _historyBeforeLastTurn = session.history.toList();
         contentToSend = Content.text(userMessage);
       }
 
       await _sendChatRequest(
         opId: opId,
         apiKey: key,
+        session: session,
         content: contentToSend,
         errorLogPrefix: 'Error during send',
         onSuccess: _scrollToBottom,
@@ -591,9 +633,7 @@ class _HomePageState extends State<HomePage> {
 
   void _copyToClipboard(String text) {
     Clipboard.setData(ClipboardData(text: text));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('クリップボードにコピーしました')),
-    );
+    _showSnackBar('クリップボードにコピーしました');
   }
 
   @override
@@ -624,10 +664,7 @@ class _HomePageState extends State<HomePage> {
             ),
           IconButton(
             icon: const Icon(Icons.settings),
-            onPressed: () async {
-              await Navigator.pushNamed(context, '/settings');
-              await _checkApiKey();
-            },
+            onPressed: _openSettingsAndSync,
             tooltip: '設定',
           ),
         ],
