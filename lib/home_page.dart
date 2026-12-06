@@ -364,7 +364,7 @@ class _HomePageState extends State<HomePage> {
       final response = await _chatSession!.sendMessage(content);
 
       if (mounted && _operationId == opId) {
-        final cleanedText = _cleanAiText(response.text ?? 'No response');
+        final cleanedText = _cleanAiText(response.text ?? '応答がありません');
         setState(() {
           _messages.add(ChatMessage(role: ChatRole.model, text: cleanedText));
           _isLoading = false;
@@ -415,7 +415,7 @@ class _HomePageState extends State<HomePage> {
 
       setState(() {
         _customPrompt = customPrompt;
-        _statusMessage = needsUpload ? '画像をアップロード中...' : 'Altテキストを生成中...';
+        _statusMessage = needsUpload ? '画像をアップロード中...' : '代替テキストを生成中...';
         _messages.add(
           ChatMessage(
             role: ChatRole.user,
@@ -429,7 +429,7 @@ class _HomePageState extends State<HomePage> {
         opId: opId,
         apiKey: key,
         needsUpload: needsUpload,
-        nextStatusMessage: 'Altテキストを生成中...',
+        nextStatusMessage: '代替テキストを生成中...',
         errorLogPrefix: 'Error uploading image',
       );
       if (uploaded == null) return;
@@ -592,7 +592,7 @@ class _HomePageState extends State<HomePage> {
   void _copyToClipboard(String text) {
     Clipboard.setData(ClipboardData(text: text));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Copied to clipboard')),
+      const SnackBar(content: Text('クリップボードにコピーしました')),
     );
   }
 
@@ -646,7 +646,7 @@ class _HomePageState extends State<HomePage> {
                   child: ElevatedButton.icon(
                     onPressed: _isLoading ? null : _generateAltText,
                     icon: const Icon(Icons.auto_awesome),
-                    label: Text(_isCustomPromptActive ? '指示を実行' : 'Altテキストを生成'),
+                    label: Text(_isCustomPromptActive ? '指示を実行' : '代替テキストを生成'),
                   ),
                 ),
             ] else
@@ -723,19 +723,47 @@ class _HomePageState extends State<HomePage> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => Scaffold(
+        builder: (pageContext) => Scaffold(
           backgroundColor: Colors.black,
-          body: GestureDetector(
-            onTap: () => Navigator.pop(context),
-            behavior: HitTestBehavior.opaque,
-            child: Center(
-              child: Hero(
-                tag: 'selectedImage',
-                child: Image.memory(
-                  imageBytes,
-                  fit: BoxFit.contain,
+          body: SafeArea(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: GestureDetector(
+                    onTap: () => Navigator.pop(pageContext),
+                    behavior: HitTestBehavior.opaque,
+                    child: InteractiveViewer(
+                      child: Center(
+                        child: Hero(
+                          tag: 'selectedImage',
+                          child: Image.memory(
+                            imageBytes,
+                            fit: BoxFit.contain,
+                            semanticLabel: '選択された画像の拡大プレビュー',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: IconButton(
+                    onPressed: () => Navigator.pop(pageContext),
+                    tooltip: '閉じる',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black54,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.close),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -847,7 +875,9 @@ class _ChatMessageBubble extends StatelessWidget {
       margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: isUser
+            ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+            : const EdgeInsets.fromLTRB(12, 12, 12, 4),
         decoration: BoxDecoration(
           color: isUser ? Colors.blue[100] : Colors.green[100],
           borderRadius: BorderRadius.circular(12),
@@ -858,42 +888,40 @@ class _ChatMessageBubble extends StatelessWidget {
             if (isUser)
               Row(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Flexible(child: SelectableText(message.text)),
                   if (showRegenerate)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 8.0),
-                      child: Tooltip(
-                        message: '回答を再生成',
-                        child: InkWell(
-                          onTap: onRegenerate,
-                          child: const Icon(
-                            Icons.refresh,
-                            size: 18,
-                            color: Colors.blue,
-                          ),
-                        ),
+                    IconButton(
+                      onPressed: onRegenerate,
+                      tooltip: '回答を再生成',
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      icon: const Icon(
+                        Icons.refresh,
+                        size: 20,
+                        color: Colors.blue,
                       ),
                     ),
                 ],
               )
             else
               SelectableText(message.text),
-            if (!isUser) ...[
-              const SizedBox(height: 8),
-              InkWell(
-                onTap: onCopy,
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.copy, size: 16),
-                    SizedBox(width: 4),
-                    Text('Copy', style: TextStyle(fontSize: 12)),
-                  ],
+            if (!isUser)
+              TextButton.icon(
+                onPressed: onCopy,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                  foregroundColor: Colors.black87,
+                  textStyle: const TextStyle(fontSize: 12),
                 ),
+                icon: const Icon(Icons.copy, size: 16),
+                label: const Text('コピー'),
               ),
-            ],
           ],
         ),
       ),

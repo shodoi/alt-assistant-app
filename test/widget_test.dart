@@ -289,10 +289,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Gemini API Key'),
+      find.widgetWithText(TextField, 'Gemini API キー'),
       'new-test-key',
     );
-    await tester.tap(find.text('Save API Key'));
+    await tester.tap(find.text('API キーを保存'));
     await tester.pumpAndSettle();
 
     expect(requestedUris, hasLength(1));
@@ -300,7 +300,7 @@ void main() {
       requestedUris.single.path,
       endsWith('/models/gemini-4-hydrogen:generateContent'),
     );
-    expect(find.text('API Keyを確認し、保存しました'), findsOneWidget);
+    expect(find.text('API キーを確認し、保存しました'), findsOneWidget);
   });
 
   testWidgets(
@@ -323,7 +323,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Gemini API Key'),
+      find.widgetWithText(TextField, 'Gemini API キー'),
       'valid-api-key',
     );
     await tester.enterText(
@@ -334,12 +334,12 @@ void main() {
       ),
       '   ',
     );
-    await tester.ensureVisible(find.text('Save API Key'));
+    await tester.ensureVisible(find.text('API キーを保存'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save API Key'));
+    await tester.tap(find.text('API キーを保存'));
     await tester.pumpAndSettle();
 
-    expect(find.text('API Keyを確認し、保存しました'), findsOneWidget);
+    expect(find.text('API キーを確認し、保存しました'), findsOneWidget);
     expect(await repository.readApiKey(), 'valid-api-key');
     expect(await repository.readCustomPrompt(), isNull);
   });
@@ -367,7 +367,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Gemini API Key'),
+      find.widgetWithText(TextField, 'Gemini API キー'),
       'updated-api-key',
     );
     await tester.enterText(
@@ -378,12 +378,12 @@ void main() {
       ),
       '未保存の編集プロンプト',
     );
-    await tester.ensureVisible(find.text('Save API Key'));
+    await tester.ensureVisible(find.text('API キーを保存'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save API Key'));
+    await tester.tap(find.text('API キーを保存'));
     await tester.pumpAndSettle();
 
-    expect(find.text('API Keyを確認し、保存しました'), findsOneWidget);
+    expect(find.text('API キーを確認し、保存しました'), findsOneWidget);
     expect(await repository.readApiKey(), 'updated-api-key');
     expect(await repository.readCustomPrompt(), '保存済みプロンプト');
   });
@@ -440,14 +440,14 @@ void main() {
 
     // 1. Start with no custom prompt -> button shows default label.
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
 
     // 2. Custom prompt is written to storage before tapping generate.
     _setMockStorage(const {
       'gemini_api_key': 'test-key',
       'custom_initial_prompt': '10文字以内で説明して',
     });
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(generateBodies, hasLength(1));
@@ -460,7 +460,7 @@ void main() {
     await tester.pumpAndSettle();
     await _selectTestImage(tester);
     expect(find.text('指示を実行'), findsOneWidget);
-    expect(find.text('Altテキストを生成'), findsNothing);
+    expect(find.text('代替テキストを生成'), findsNothing);
 
     // 3. Custom prompt is removed from storage before generating again.
     _setMockStorage(const {'gemini_api_key': 'test-key'});
@@ -477,7 +477,7 @@ void main() {
     await tester.tap(find.byTooltip('リセット'));
     await tester.pumpAndSettle();
     await _selectTestImage(tester);
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
     expect(find.text('指示を実行'), findsNothing);
   });
 
@@ -505,7 +505,7 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pump();
     await tester.pump();
 
@@ -518,7 +518,7 @@ void main() {
     await tester.pump();
 
     // Stage 2: Generating Alt Text
-    expect(find.text('Altテキストを生成中...'), findsOneWidget);
+    expect(find.text('代替テキストを生成中...'), findsOneWidget);
     expect(find.textContaining('gemini'), findsNothing);
     expect(find.textContaining('モデルを選択中'), findsNothing);
     expect(find.textContaining('試行中'), findsNothing);
@@ -563,7 +563,7 @@ void main() {
       imageBytes: _minimalJpeg,
       filename: 'photo.jpg',
     );
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(uploadReq, isNotNull);
@@ -595,7 +595,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     // 1 upload + 1 generate (NO retry on HTTP 500)
@@ -607,7 +607,7 @@ void main() {
     await tester.tap(find.byTooltip('回答を再生成'));
     await tester.pump();
     await tester.pump();
-    expect(find.text('Altテキストを生成中...'), findsOneWidget);
+    expect(find.text('代替テキストを生成中...'), findsOneWidget);
     expect(find.text('画像をアップロード中...'), findsNothing);
 
     regenerateCompleter.complete(_geminiSuccessResponse('再生成されたAltテキスト'));
@@ -631,7 +631,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(requests, hasLength(1));
@@ -662,7 +662,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), 'もっと短くして');
@@ -700,7 +700,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), 'もっと短くして');
@@ -735,7 +735,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     // 1. Reset triggers DELETE once (no retry, no error shown)
@@ -750,7 +750,7 @@ void main() {
 
     // 2. Pick image -> generate -> pick another image triggers DELETE for img-2
     await _selectTestImage(tester);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     await _selectTestImage(
@@ -766,7 +766,7 @@ void main() {
     expect(find.textContaining('エラー'), findsNothing);
 
     // 3. Generate img-3 -> dispose screen triggers DELETE for img-3
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -806,7 +806,7 @@ void main() {
       httpClient: mockClient,
       storageValues: const {'gemini_api_key': 'old-api-key'},
     );
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(uploadRequests, hasLength(1));
@@ -817,10 +817,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Gemini API Key'),
+      find.widgetWithText(TextField, 'Gemini API キー'),
       'new-api-key',
     );
-    await tester.tap(find.text('Save API Key'));
+    await tester.tap(find.text('API キーを保存'));
     await tester.pumpAndSettle();
 
     // Navigate back to HomePage and wait for the Settings SnackBar to dismiss
@@ -882,7 +882,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: transport);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     // Trigger hanging follow-up chat
@@ -925,7 +925,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: transport);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pump();
     await tester.pump();
 
@@ -959,10 +959,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Gemini API Key'),
+      find.widgetWithText(TextField, 'Gemini API キー'),
       'slow-key',
     );
-    await tester.tap(find.text('Save API Key'));
+    await tester.tap(find.text('API キーを保存'));
     await tester.pump();
     expect(find.text('検証中...'), findsOneWidget);
 
@@ -970,7 +970,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(transport.abortCompletedFlags.single, isTrue);
-    expect(find.text('Save API Key'), findsOneWidget);
+    expect(find.text('API キーを保存'), findsOneWidget);
     expect(find.textContaining('（詳細: Timeout 30s）'), findsOneWidget);
   });
 
@@ -996,7 +996,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pump();
     // Advance past 0.5s + 1.5s retry delays
     await tester.pump(const Duration(seconds: 3));
@@ -1034,10 +1034,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Gemini API Key'),
+      find.widgetWithText(TextField, 'Gemini API キー'),
       secretKey,
     );
-    await tester.tap(find.text('Save API Key'));
+    await tester.tap(find.text('API キーを保存'));
     await tester.pumpAndSettle();
 
     // Must NOT retry HTTP 400 / InvalidApiKey
@@ -1082,7 +1082,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('安全性ポリシー'), findsOneWidget);
@@ -1104,7 +1104,7 @@ void main() {
       httpClient: networkClient,
       storageValues: const {'gemini_api_key': secretKey},
     );
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
@@ -1136,7 +1136,7 @@ void main() {
       httpClient: busyClient,
       storageValues: const {'gemini_api_key': secretKey},
     );
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
@@ -1177,7 +1177,7 @@ void main() {
       httpClient: badRequestClient,
       storageValues: const {'gemini_api_key': secretKey},
     );
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(badRequestAttempts, 1);
@@ -1234,7 +1234,7 @@ void main() {
     expect(normalizerArgs['maxDimension'], 1536);
     expect(normalizerArgs['quality'], 80);
 
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
 
     final previewImage = tester.widget<Image>(
       find.ancestor(
@@ -1244,7 +1244,7 @@ void main() {
     );
     expect((previewImage.image as MemoryImage).bytes, _minimalWebp);
 
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(uploadReq, isNotNull);
@@ -1295,11 +1295,17 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), 'もっと短くして');
     await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(SelectableText, 'もっと短くして'), findsOneWidget);
+    expect(find.widgetWithText(SelectableText, '青空'), findsOneWidget);
+
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
     await tester.pumpAndSettle();
 
     expect(
@@ -1307,14 +1313,12 @@ void main() {
       findsOneWidget,
     );
     expect(find.widgetWithText(SelectableText, '青い空の画像'), findsOneWidget);
-    expect(find.widgetWithText(SelectableText, 'もっと短くして'), findsOneWidget);
-    expect(find.widgetWithText(SelectableText, '青空'), findsOneWidget);
 
-    await tester.tap(find.text('Copy').first);
+    await tester.tap(find.text('コピー').first);
     await tester.pumpAndSettle();
 
     expect(copiedText, '青い空の画像');
-    expect(find.text('Copied to clipboard'), findsOneWidget);
+    expect(find.text('クリップボードにコピーしました'), findsOneWidget);
   });
 
   testWidgets(
@@ -1342,7 +1346,7 @@ void main() {
 
     expect(requests, isEmpty);
     expect(find.widgetWithText(SelectableText, '事前のチャット'), findsNothing);
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
   });
 
   testWidgets(
@@ -1360,12 +1364,15 @@ void main() {
     // _generateAltText is suspended at await _secureStorage.read(...).
     final generateButton = tester.widget<ButtonStyleButton>(
       find.ancestor(
-        of: find.text('Altテキストを生成'),
+        of: find.text('代替テキストを生成'),
         matching: find.bySubtype<ButtonStyleButton>(),
       ),
     );
     final resetButton = tester.widget<IconButton>(
-      find.widgetWithIcon(IconButton, Icons.refresh),
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.widgetWithIcon(IconButton, Icons.refresh),
+      ),
     );
     generateButton.onPressed!();
     resetButton.onPressed!();
@@ -1402,7 +1409,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     // 1. Rapid double-invocation before storage read resolves sends only once.
@@ -1436,7 +1443,10 @@ void main() {
       find.widgetWithIcon(IconButton, Icons.send),
     );
     final resetButton = tester.widget<IconButton>(
-      find.widgetWithIcon(IconButton, Icons.refresh),
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.widgetWithIcon(IconButton, Icons.refresh),
+      ),
     );
     activeSend.onPressed!();
     resetButton.onPressed!();
@@ -1490,7 +1500,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await _selectTestImage(tester);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     // Dispose the entire app (HomePage disposes first, then AltTextGeneratorApp).
@@ -1544,7 +1554,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await _selectTestImage(tester);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1605,7 +1615,7 @@ void main() {
         imageBytes: testCase.bytes,
         filename: testCase.filename,
       );
-      await tester.tap(find.text('Altテキストを生成'));
+      await tester.tap(find.text('代替テキストを生成'));
       await tester.pumpAndSettle();
 
       expect(uploadReq, isNotNull, reason: testCase.label);
@@ -1637,7 +1647,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: transport);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pump();
     await tester.pump();
 
@@ -1665,7 +1675,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(transport.abortCompletedFlags.single, isTrue);
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.textContaining('エラー'), findsNothing);
     expect(find.textContaining('タイムアウト'), findsNothing);
@@ -1685,7 +1695,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: transport);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pump();
     await tester.pump();
 
@@ -1719,10 +1729,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Gemini API Key'),
+      find.widgetWithText(TextField, 'Gemini API キー'),
       'key-being-verified',
     );
-    await tester.tap(find.text('Save API Key'));
+    await tester.tap(find.text('API キーを保存'));
     await tester.pump();
 
     expect(find.text('検証中...'), findsOneWidget);
@@ -1798,7 +1808,7 @@ void main() {
     // Complete second image first -> UI switches to second image ready state.
     completers[1].complete(Uint8List.fromList(_minimalWebp));
     await tester.pumpAndSettle();
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsNothing);
 
     // Now fail stale first normalization -> must be ignored without SnackBar or state loss.
@@ -1807,7 +1817,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(SnackBar), findsNothing);
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
 
     // 3. Pick a third image while one is already shown, then tap reset while preparing.
     final thirdFile = _createTempSampleImage(
@@ -1827,7 +1837,7 @@ void main() {
     completers[2].complete(Uint8List.fromList(_minimalWebp));
     await tester.pumpAndSettle();
     expect(find.text('タップして画像を選択'), findsOneWidget);
-    expect(find.text('Altテキストを生成'), findsNothing);
+    expect(find.text('代替テキストを生成'), findsNothing);
   });
 
   testWidgets(
@@ -1857,7 +1867,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(uploadRequests, hasLength(1));
@@ -1921,7 +1931,7 @@ void main() {
 
     expect(deleteRequests, hasLength(1));
     expect(deleteRequests.single.url.path, '/v1beta/files/img-keep-1');
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
     expect(find.text('1枚目の説明'), findsNothing);
   });
 
@@ -1982,7 +1992,7 @@ void main() {
 
     await _selectImageSourceAndWait(tester, 'ライブラリから選択');
     expect(pickCalls, hasLength(2));
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
   });
 
   testWidgets(
@@ -1999,7 +2009,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
     expect(find.text('既存のAltテキスト'), findsOneWidget);
 
@@ -2065,7 +2075,7 @@ void main() {
     await tester.pumpAndSettle();
     await _selectImageSourceAndWait(tester, 'ライブラリから選択');
 
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
     expect(find.text('既存のAltテキスト'), findsNothing);
   });
 
@@ -2092,14 +2102,14 @@ void main() {
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
 
     // 1. Start initial generation on first image; upload stays in-flight.
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pump();
     await tester.pump();
 
     expect(uploadCount, 1);
     expect(find.text('画像をアップロード中...'), findsOneWidget);
     expect(find.text('画像の代替テキストを生成中...'), findsOneWidget);
-    expect(find.text('Altテキストを生成'), findsNothing);
+    expect(find.text('代替テキストを生成'), findsNothing);
 
     // 2. Pick a corrupt second image whose normalization fails while initial upload is in flight.
     final failCompleter = Completer<Uint8List?>();
@@ -2130,18 +2140,18 @@ void main() {
     // First image is preserved and UI is NOT deadlocked: generate button is back and enabled.
     expect(find.bySemanticsLabel('選択された画像'), findsOneWidget);
     expect(find.text('画像の代替テキストを生成中...'), findsNothing);
-    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
 
     final generateButton = tester.widget<ButtonStyleButton>(
       find.ancestor(
-        of: find.text('Altテキストを生成'),
+        of: find.text('代替テキストを生成'),
         matching: find.bySubtype<ButtonStyleButton>(),
       ),
     );
     expect(generateButton.onPressed, isNotNull);
 
     // 3. User can regenerate alt text for the preserved first image and then send follow-ups.
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     expect(uploadCount, 2);
@@ -2177,7 +2187,7 @@ void main() {
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
 
     // Turn 1: Initial generation
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
     expect(find.text('初回のAltテキスト'), findsOneWidget);
 
@@ -2248,7 +2258,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), 'もっと短く');
@@ -2296,7 +2306,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), 'もっと短く');
@@ -2355,7 +2365,7 @@ void main() {
     });
 
     await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
-    await tester.tap(find.text('Altテキストを生成'));
+    await tester.tap(find.text('代替テキストを生成'));
     await tester.pumpAndSettle();
     expect(find.text('初回のAltテキスト'), findsOneWidget);
 
@@ -2384,12 +2394,119 @@ void main() {
     await tester.tap(find.byTooltip('回答を再生成'));
     await tester.pumpAndSettle();
 
+    expect(find.text('特殊文言2の再生成回答'), findsOneWidget);
+    await tester.drag(find.byType(ListView), const Offset(0, 400));
+    await tester.pumpAndSettle();
+
     expect(find.text('初回のAltテキスト'), findsOneWidget);
     expect(find.text('特殊文言1の再生成回答'), findsOneWidget);
-    expect(find.text('特殊文言2の再生成回答'), findsOneWidget);
     final regen2Contents = generateBodies[4]['contents'] as List<dynamic>;
     expect(regen2Contents, hasLength(5));
     expect(regen2Contents[3]['parts'][0]['text'], '特殊文言1の再生成回答');
     expect(regen2Contents[4]['parts'][0]['text'], 'カスタム指示を実行中...');
+  });
+
+  testWidgets(
+      'Chat bubble regenerate and copy buttons have at least 48x48dp touch targets',
+      (WidgetTester tester) async {
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        return _filesUploadSuccessResponse();
+      }
+      return _geminiSuccessResponse('青い空の画像');
+    });
+
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+    await tester.tap(find.text('代替テキストを生成'));
+    await tester.pumpAndSettle();
+
+    final regenerateTarget = find.byTooltip('回答を再生成');
+    expect(regenerateTarget, findsOneWidget);
+    final regenerateSize = tester.getSize(regenerateTarget);
+    expect(regenerateSize.width, greaterThanOrEqualTo(48.0));
+    expect(regenerateSize.height, greaterThanOrEqualTo(48.0));
+
+    final copyTarget = find.ancestor(
+      of: find.byIcon(Icons.copy),
+      matching: find.byType(InkWell),
+    );
+    expect(copyTarget, findsOneWidget);
+    final copySize = tester.getSize(copyTarget);
+    expect(copySize.width, greaterThanOrEqualTo(48.0));
+    expect(copySize.height, greaterThanOrEqualTo(48.0));
+  });
+
+  testWidgets(
+      'Fullscreen image preview supports InteractiveViewer zoom and explicit close button',
+      (WidgetTester tester) async {
+    final mockClient = MockClient((request) async => http.Response('{}', 200));
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+
+    // Open fullscreen preview by tapping the preview image.
+    await tester.tap(find.byIcon(Icons.zoom_in));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    final closeTooltip = find.byTooltip('閉じる');
+    expect(closeTooltip, findsOneWidget);
+    final closeSize = tester.getSize(closeTooltip);
+    expect(closeSize.width, greaterThanOrEqualTo(48.0));
+    expect(closeSize.height, greaterThanOrEqualTo(48.0));
+
+    // Close using the explicit close button.
+    await tester.tap(closeTooltip);
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+    expect(find.text('代替テキストを生成'), findsOneWidget);
+
+    // Re-open and verify tapping the preview still closes it.
+    await tester.tap(find.byIcon(Icons.zoom_in));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+
+    await tester.tap(find.byType(InteractiveViewer));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+  });
+
+  testWidgets(
+      'SettingsPage API key field toggles visibility with accessible icon button',
+      (WidgetTester tester) async {
+    _setMockStorage();
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.pumpAndSettle();
+
+    final fieldFinder = find.widgetWithText(TextField, 'Gemini API キー');
+    expect(fieldFinder, findsOneWidget);
+    expect(tester.widget<TextField>(fieldFinder).obscureText, isTrue);
+    expect(find.byTooltip('API キーを表示'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('API キーを表示'));
+    await tester.pump();
+
+    expect(tester.widget<TextField>(fieldFinder).obscureText, isFalse);
+    expect(find.byTooltip('API キーを隠す'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('API キーを隠す'));
+    await tester.pump();
+
+    expect(tester.widget<TextField>(fieldFinder).obscureText, isTrue);
+    expect(find.byTooltip('API キーを表示'), findsOneWidget);
+  });
+
+  testWidgets(
+      'SettingsPage uses unified Japanese UI labels consistent with GLOSSARY',
+      (WidgetTester tester) async {
+    _setMockStorage();
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(AppBar, '設定'), findsOneWidget);
+    expect(find.text('API キー'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Gemini API キー'), findsOneWidget);
+    expect(find.text('Gemini API キーを入力してください'), findsOneWidget);
+    expect(find.text('API キーを保存'), findsOneWidget);
+    expect(find.text('Settings'), findsNothing);
+    expect(find.text('Save API Key'), findsNothing);
   });
 }
