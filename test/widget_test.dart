@@ -70,7 +70,7 @@ const List<int> _minimalGif = <int>[
   0x00, 0x02, 0x01, 0x44, 0x00, 0x3B,
 ];
 
-// Minimal valid 1x1 BMP bytes (unrecognized by detectImageMimeType -> fallback image/jpeg).
+// Minimal valid 1x1 BMP bytes (unrecognized source format normalized to image/webp).
 const List<int> _minimalUnknownBmp = <int>[
   0x42, 0x4D, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00,
   0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -178,7 +178,7 @@ Future<void> _selectTestImage(
 
 http.Response _filesUploadSuccessResponse({
   String name = 'files/test-file-1',
-  String mimeType = 'image/png',
+  String mimeType = 'image/webp',
 }) {
   return http.Response(
     jsonEncode({

@@ -1,0 +1,837 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_generative_ai/google_generative_ai.dart';
+import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+
+import 'config.dart';
+import 'error_classifier.dart';
+import 'gemini_files_client.dart';
+import 'gemini_model_factory.dart';
+import 'image_normalizer.dart';
+import 'models/chat_message.dart';
+import 'resilient_http_client.dart';
+import 'settings_repository.dart';
+
+class HomePage extends StatefulWidget {
+  final http.Client? httpClient;
+  final ManagedHttpClient? managedHttpClient;
+  final SettingsRepository settingsRepository;
+
+  const HomePage({
+    super.key,
+    this.httpClient,
+    this.managedHttpClient,
+    this.settingsRepository = const SettingsRepository(),
+  });
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  final _picker = ImagePicker();
+  final _textController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+
+  late final ScopedHttpClient _http;
+  late final GeminiFilesClient _filesClient;
+
+  Uint8List? _imageBytes;
+  UploadedGeminiFile? _uploadedFile;
+  List<ChatMessage> _messages = [];
+  bool _isLoading = false;
+  bool _hasInitialGeneration = false;
+  ChatSession? _chatSession;
+  GenerativeModel? _model;
+  String _statusMessage = '';
+  String? _currentApiKey;
+  int _operationId = 0;
+
+  String? _customPrompt;
+
+  bool get _isCustomPromptActive =>
+      _customPrompt != null && _customPrompt!.isNotEmpty;
+
+  bool get _canSendMessage =>
+      _imageBytes != null &&
+      !_isLoading &&
+      (_chatSession != null || _hasInitialGeneration);
+
+  @override
+  void initState() {
+    super.initState();
+    _http = ScopedHttpClient(
+      managedClient: widget.managedHttpClient,
+      httpClient: widget.httpClient,
+    );
+    _filesClient = GeminiFilesClient(httpClient: _http.client);
+    _checkApiKey();
+  }
+
+  void _scheduleFileDelete(UploadedGeminiFile file) {
+    final future = _filesClient.deleteFileBestEffort(file);
+    _http.trackCleanupTask(future);
+    unawaited(future);
+  }
+
+  void _discardUploadedFile() {
+    final uploaded = _uploadedFile;
+    _uploadedFile = null;
+    if (uploaded == null) return;
+    _scheduleFileDelete(uploaded);
+  }
+
+  /// Synchronizes [_currentApiKey] with [apiKey] and discards any cached
+  /// [_uploadedFile] and [_chatSession] bound to a different API key.
+  ///
+  /// Returns `true` if an API key change or uploaded-file key mismatch occurred.
+  bool _reconcileApiKey(String apiKey) {
+    final keyChanged = _currentApiKey != null && _currentApiKey != apiKey;
+    final uploadedFileMismatch =
+        _uploadedFile != null && _uploadedFile!.apiKey != apiKey;
+    _currentApiKey = apiKey;
+
+    if (!keyChanged && !uploadedFileMismatch) {
+      return false;
+    }
+
+    _discardUploadedFile();
+    _chatSession = null;
+    return true;
+  }
+
+  Future<void> _checkApiKey() async {
+    final key = await widget.settingsRepository.readApiKey();
+    final customPrompt = await widget.settingsRepository.readCustomPrompt();
+    if (!mounted) return;
+
+    if (key == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Navigator.pushNamed(context, '/settings');
+        }
+      });
+      return;
+    }
+
+    final apiKeyChanged = _reconcileApiKey(key);
+    if (apiKeyChanged) {
+      _operationId++;
+      _http.cancelActiveRequests();
+    }
+
+    setState(() {
+      _customPrompt = customPrompt;
+      if (apiKeyChanged) {
+        _isLoading = false;
+        _statusMessage = '';
+      }
+    });
+    _initModel(key);
+  }
+
+  void _initModel(String apiKey) {
+    _model = createGenerativeModel(
+      apiKey: apiKey,
+      httpClient: _http.client,
+    );
+  }
+
+  Future<void> _pickImage() async {
+    final ImageSource? source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library),
+              title: const Text('ライブラリから選択'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera),
+              title: const Text('カメラで撮影'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (source == null) return;
+
+    final pickedFile = await _picker.pickImage(source: source);
+    if (pickedFile == null || !mounted) return;
+
+    final opId = ++_operationId;
+    _http.cancelActiveRequests();
+    setState(() {
+      _isLoading = true;
+      _statusMessage = '画像を準備中...';
+    });
+
+    try {
+      final webpBytes = await ImageNormalizer.normalizeToWebp(pickedFile.path);
+      if (!mounted || _operationId != opId) return;
+      _discardUploadedFile();
+      setState(() {
+        _imageBytes = webpBytes;
+        _messages = [];
+        _chatSession = null;
+        _hasInitialGeneration = false;
+        _isLoading = false;
+        _statusMessage = '';
+      });
+    } catch (e) {
+      if (!mounted || _operationId != opId) return;
+      debugPrint('Error normalizing image: $e');
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('画像の読み込みに失敗しました。別の画像をお試しください。'),
+          ),
+        );
+    } finally {
+      _clearLoadingIfCurrent(opId);
+    }
+  }
+
+  /// Uploads [_imageBytes] to the Gemini Files API if not already cached for
+  /// [apiKey]. Returns `null` if cancelled or stale, and rethrows errors so
+  /// callers never fall back to inline Base64 data.
+  Future<UploadedGeminiFile?> _ensureImageUploaded({
+    required int opId,
+    required String apiKey,
+  }) async {
+    final existing = _uploadedFile;
+    if (existing != null && existing.apiKey == apiKey) {
+      return existing;
+    }
+    if (existing != null) {
+      _discardUploadedFile();
+    }
+
+    final bytes = _imageBytes;
+    if (bytes == null) return null;
+
+    final uploaded = await _filesClient.uploadImage(
+      bytes: bytes,
+      mimeType: 'image/webp',
+      apiKey: apiKey,
+    );
+
+    if (!mounted || _operationId != opId) {
+      _scheduleFileDelete(uploaded);
+      return null;
+    }
+
+    _uploadedFile = uploaded;
+    return uploaded;
+  }
+
+  void _clearLoadingIfCurrent(int opId) {
+    if (!mounted || _operationId != opId) return;
+    if (_isLoading || _statusMessage.isNotEmpty) {
+      setState(() {
+        _isLoading = false;
+        _statusMessage = '';
+      });
+    }
+  }
+
+  void _handleChatError({
+    required int opId,
+    required Object error,
+    required String apiKey,
+    required String errorLogPrefix,
+  }) {
+    if (!mounted || _operationId != opId) return;
+    final classified = classifyError(
+      error,
+      secretApiKey: apiKey,
+      httpStatusCode: _http.lastResponseStatusCode,
+    );
+    debugPrint(
+      '$errorLogPrefix: ${maskSecrets(error.toString(), secretApiKey: apiKey)}',
+    );
+    setState(() {
+      _messages.add(ChatMessage(role: ChatRole.model, text: classified.format()));
+      _isLoading = false;
+      _statusMessage = '';
+    });
+  }
+
+  /// Ensures the current image is uploaded for [apiKey], reporting any
+  /// non-cancel error to the chat log and updating [_statusMessage] once
+  /// ready. Returns `null` if cancelled, stale, or failed.
+  Future<UploadedGeminiFile?> _prepareUploadedFile({
+    required int opId,
+    required String apiKey,
+    required bool needsUpload,
+    required String nextStatusMessage,
+    required String errorLogPrefix,
+  }) async {
+    UploadedGeminiFile? uploaded;
+    try {
+      uploaded = await _ensureImageUploaded(opId: opId, apiKey: apiKey);
+    } on RequestCancelledException {
+      _clearLoadingIfCurrent(opId);
+      return null;
+    } catch (e) {
+      _handleChatError(
+        opId: opId,
+        error: e,
+        apiKey: apiKey,
+        errorLogPrefix: errorLogPrefix,
+      );
+      return null;
+    }
+
+    if (uploaded == null || !mounted || _operationId != opId) {
+      _clearLoadingIfCurrent(opId);
+      return null;
+    }
+
+    if (needsUpload) {
+      setState(() {
+        _statusMessage = nextStatusMessage;
+      });
+    }
+    return uploaded;
+  }
+
+  /// Sends [content] via [_chatSession] with abort-aware timeout, classified
+  /// error handling, and state updates.
+  Future<void> _sendChatRequest({
+    required int opId,
+    required String apiKey,
+    required Content content,
+    required String errorLogPrefix,
+    VoidCallback? onSuccess,
+  }) async {
+    try {
+      final response = await _chatSession!.sendMessage(content);
+
+      if (mounted && _operationId == opId) {
+        final cleanedText = _cleanAiText(response.text ?? 'No response');
+        setState(() {
+          _messages.add(ChatMessage(role: ChatRole.model, text: cleanedText));
+          _isLoading = false;
+          _statusMessage = '';
+        });
+        onSuccess?.call();
+      }
+    } on RequestCancelledException {
+      _clearLoadingIfCurrent(opId);
+    } catch (e) {
+      _handleChatError(
+        opId: opId,
+        error: e,
+        apiKey: apiKey,
+        errorLogPrefix: errorLogPrefix,
+      );
+    }
+  }
+
+  Future<void> _generateAltText() async {
+    if (_isLoading || _imageBytes == null) return;
+
+    final opId = ++_operationId;
+    setState(() {
+      _isLoading = true;
+      _statusMessage = '';
+    });
+
+    try {
+      final key = await widget.settingsRepository.readApiKey();
+      if (!mounted || _operationId != opId || _imageBytes == null) return;
+      if (key == null) {
+        _clearLoadingIfCurrent(opId);
+        Navigator.pushNamed(context, '/settings');
+        return;
+      }
+
+      final customPrompt = await widget.settingsRepository.readCustomPrompt();
+      if (!mounted || _operationId != opId || _imageBytes == null) return;
+
+      _reconcileApiKey(key);
+
+      final prompt = (customPrompt != null && customPrompt.isNotEmpty)
+          ? customPrompt
+          : AppConfig.initialPromptDefault;
+
+      final userMessage =
+          _isCustomPromptActive ? 'カスタム指示を実行中...' : '画像の代替テキストを生成中...';
+      final needsUpload = _uploadedFile == null;
+
+      setState(() {
+        _statusMessage = needsUpload ? '画像をアップロード中...' : 'Altテキストを生成中...';
+        _messages.add(ChatMessage(role: ChatRole.user, text: userMessage));
+      });
+
+      final uploaded = await _prepareUploadedFile(
+        opId: opId,
+        apiKey: key,
+        needsUpload: needsUpload,
+        nextStatusMessage: 'Altテキストを生成中...',
+        errorLogPrefix: 'Error uploading image',
+      );
+      if (uploaded == null) return;
+
+      _initModel(key);
+      _chatSession = _model!.startChat();
+      _hasInitialGeneration = true;
+
+      await _sendChatRequest(
+        opId: opId,
+        apiKey: key,
+        content: Content.multi([
+          TextPart(prompt),
+          FilePart(uploaded.uri),
+        ]),
+        errorLogPrefix: 'Error generating alt text',
+      );
+    } finally {
+      _clearLoadingIfCurrent(opId);
+    }
+  }
+
+  Future<void> _sendMessage() async {
+    final userMessage = _textController.text;
+    if (userMessage.isEmpty || !_canSendMessage) return;
+
+    final opId = ++_operationId;
+    setState(() {
+      _isLoading = true;
+      _statusMessage = '';
+    });
+
+    try {
+      final key = await widget.settingsRepository.readApiKey();
+      if (!mounted ||
+          _operationId != opId ||
+          _imageBytes == null ||
+          key == null) {
+        return;
+      }
+
+      _reconcileApiKey(key);
+
+      final needsUpload = _chatSession == null && _uploadedFile == null;
+
+      setState(() {
+        _messages.add(ChatMessage(role: ChatRole.user, text: userMessage));
+        _statusMessage = needsUpload ? '画像をアップロード中...' : '回答を生成中...';
+        _textController.clear();
+      });
+
+      _scrollToBottom();
+
+      Content contentToSend;
+      if (_chatSession == null) {
+        final uploaded = await _prepareUploadedFile(
+          opId: opId,
+          apiKey: key,
+          needsUpload: needsUpload,
+          nextStatusMessage: '回答を生成中...',
+          errorLogPrefix: 'Error uploading image for chat',
+        );
+        if (uploaded == null) return;
+
+        _initModel(key);
+        _chatSession = _model!.startChat();
+        contentToSend = Content.multi([
+          TextPart(userMessage),
+          FilePart(uploaded.uri),
+        ]);
+      } else {
+        contentToSend = Content.text(userMessage);
+      }
+
+      await _sendChatRequest(
+        opId: opId,
+        apiKey: key,
+        content: contentToSend,
+        errorLogPrefix: 'Error during send',
+        onSuccess: _scrollToBottom,
+      );
+    } finally {
+      _clearLoadingIfCurrent(opId);
+    }
+  }
+
+  void _regenerateLatestResponse() {
+    if (_isLoading || _messages.isEmpty) return;
+
+    int lastUserIndex = -1;
+    for (int i = _messages.length - 1; i >= 0; i--) {
+      if (_messages[i].role == ChatRole.user) {
+        lastUserIndex = i;
+        break;
+      }
+    }
+
+    if (lastUserIndex == -1) return;
+
+    final lastUserMsg = _messages[lastUserIndex];
+
+    setState(() {
+      _messages.removeRange(lastUserIndex, _messages.length);
+    });
+
+    if (lastUserMsg.text == '画像の代替テキストを生成中...' ||
+        lastUserMsg.text == 'カスタム指示を実行中...') {
+      _generateAltText();
+    } else {
+      _textController.text = lastUserMsg.text;
+      _sendMessage();
+    }
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  String _cleanAiText(String text) {
+    return text.replaceAll('**', '');
+  }
+
+  void _resetState() {
+    _operationId++;
+    _http.cancelActiveRequests();
+    _discardUploadedFile();
+    setState(() {
+      _imageBytes = null;
+      _messages = [];
+      _chatSession = null;
+      _hasInitialGeneration = false;
+      _textController.clear();
+      _isLoading = false;
+      _statusMessage = '';
+    });
+  }
+
+  void _copyToClipboard(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Copied to clipboard')),
+    );
+  }
+
+  @override
+  void dispose() {
+    _operationId++;
+    _discardUploadedFile();
+    _http.dispose();
+    _textController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lastUserIndex = _messages.lastIndexWhere(
+      (m) => m.role == ChatRole.user,
+    );
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Alt 生成くん'),
+        actions: [
+          if (_imageBytes != null || _messages.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              onPressed: _resetState,
+              tooltip: 'リセット',
+            ),
+          IconButton(
+            icon: const Icon(Icons.settings),
+            onPressed: () async {
+              await Navigator.pushNamed(context, '/settings');
+              await _checkApiKey();
+            },
+            tooltip: '設定',
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (_imageBytes != null) ...[
+              _ImagePreview(
+                imageBytes: _imageBytes!,
+                onTap: () => _openFullScreenPreview(context, _imageBytes!),
+              ),
+              if (_messages.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(8.0),
+                  child: ElevatedButton.icon(
+                    onPressed: _isLoading ? null : _generateAltText,
+                    icon: const Icon(Icons.auto_awesome),
+                    label: Text(_isCustomPromptActive ? '指示を実行' : 'Altテキストを生成'),
+                  ),
+                ),
+            ] else
+              _EmptyImagePicker(onTap: _pickImage),
+            Expanded(
+              child: ListView.builder(
+                controller: _scrollController,
+                itemCount: _messages.length,
+                itemBuilder: (context, index) {
+                  final msg = _messages[index];
+                  return _ChatMessageBubble(
+                    message: msg,
+                    showRegenerate: index == lastUserIndex && !_isLoading,
+                    onRegenerate: _regenerateLatestResponse,
+                    onCopy: () => _copyToClipboard(msg.text),
+                  );
+                },
+              ),
+            ),
+            if (_isLoading)
+              Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Column(
+                  children: [
+                    Text(
+                      _statusMessage,
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 4),
+                    const LinearProgressIndicator(),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.all(8.0),
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.add_photo_alternate),
+                    onPressed: _pickImage,
+                    tooltip: '画像を選択',
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _textController,
+                      maxLength: AppConfig.maxPromptLength,
+                      decoration: const InputDecoration(
+                        hintText: '追加の指示を入力...',
+                        border: OutlineInputBorder(),
+                        contentPadding:
+                            EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        counterText: '',
+                      ),
+                      onSubmitted:
+                          _canSendMessage ? (_) => _sendMessage() : null,
+                      enabled: _canSendMessage,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.send),
+                    onPressed: _canSendMessage ? _sendMessage : null,
+                    tooltip: '送信',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openFullScreenPreview(BuildContext context, Uint8List imageBytes) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: Colors.black,
+          body: GestureDetector(
+            onTap: () => Navigator.pop(context),
+            behavior: HitTestBehavior.opaque,
+            child: Center(
+              child: Hero(
+                tag: 'selectedImage',
+                child: Image.memory(
+                  imageBytes,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ImagePreview extends StatelessWidget {
+  final Uint8List imageBytes;
+  final VoidCallback onTap;
+
+  const _ImagePreview({
+    required this.imageBytes,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Stack(
+        children: [
+          Container(
+            height: 200,
+            width: double.infinity,
+            color: Colors.grey[200],
+            child: Hero(
+              tag: 'selectedImage',
+              child: Image.memory(
+                imageBytes,
+                fit: BoxFit.contain,
+                semanticLabel: '選択された画像',
+              ),
+            ),
+          ),
+          Positioned(
+            right: 8,
+            bottom: 8,
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.5),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.zoom_in,
+                color: Colors.white,
+                size: 24,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyImagePicker extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _EmptyImagePicker({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        height: 200,
+        width: double.infinity,
+        color: Colors.grey[200],
+        child: const Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.add_a_photo, size: 50, color: Colors.grey),
+            SizedBox(height: 8),
+            Text(
+              'タップして画像を選択',
+              style: TextStyle(
+                color: Colors.grey,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatMessageBubble extends StatelessWidget {
+  final ChatMessage message;
+  final bool showRegenerate;
+  final VoidCallback onRegenerate;
+  final VoidCallback onCopy;
+
+  const _ChatMessageBubble({
+    required this.message,
+    required this.showRegenerate,
+    required this.onRegenerate,
+    required this.onCopy,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isUser = message.role == ChatRole.user;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isUser ? Colors.blue[100] : Colors.green[100],
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (isUser)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Flexible(child: SelectableText(message.text)),
+                  if (showRegenerate)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8.0),
+                      child: Tooltip(
+                        message: '回答を再生成',
+                        child: InkWell(
+                          onTap: onRegenerate,
+                          child: const Icon(
+                            Icons.refresh,
+                            size: 18,
+                            color: Colors.blue,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              )
+            else
+              SelectableText(message.text),
+            if (!isUser) ...[
+              const SizedBox(height: 8),
+              InkWell(
+                onTap: onCopy,
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.copy, size: 16),
+                    SizedBox(width: 4),
+                    Text('Copy', style: TextStyle(fontSize: 12)),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
