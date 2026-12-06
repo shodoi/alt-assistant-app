@@ -407,15 +407,14 @@ class _HomePageState extends State<HomePage> {
 
       _reconcileApiKey(key);
 
-      final prompt = (customPrompt != null && customPrompt.isNotEmpty)
-          ? customPrompt
-          : AppConfig.initialPromptDefault;
-
+      final isCustom = customPrompt != null && customPrompt.isNotEmpty;
+      final prompt = isCustom ? customPrompt : AppConfig.initialPromptDefault;
       final userMessage =
-          _isCustomPromptActive ? 'カスタム指示を実行中...' : '画像の代替テキストを生成中...';
+          isCustom ? 'カスタム指示を実行中...' : '画像の代替テキストを生成中...';
       final needsUpload = _uploadedFile == null;
 
       setState(() {
+        _customPrompt = customPrompt;
         _statusMessage = needsUpload ? '画像をアップロード中...' : 'Altテキストを生成中...';
         _messages.add(
           ChatMessage(

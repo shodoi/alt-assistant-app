@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'package:my_alt_generator/config.dart';
 import 'package:my_alt_generator/main.dart';
 
 import 'test_helpers.dart';
@@ -241,6 +242,15 @@ Future<void> _pumpHomeWithSelectedImage(
   await _selectTestImage(tester, bytes: imageBytes, filename: filename);
 }
 
+class _DelayedDeleteSettingsRepository extends SettingsRepository {
+  final Completer<void> deleteCompleter;
+
+  const _DelayedDeleteSettingsRepository(this.deleteCompleter);
+
+  @override
+  Future<void> deleteCustomPrompt() => deleteCompleter.future;
+}
+
 void main() {
   testWidgets('App title smoke test', (WidgetTester tester) async {
     _setMockStorage();
@@ -291,6 +301,184 @@ void main() {
       endsWith('/models/gemini-4-hydrogen:generateContent'),
     );
     expect(find.text('API Keyを確認し、保存しました'), findsOneWidget);
+  });
+
+  testWidgets(
+      'SettingsPage Save API Key does not implicitly save whitespace-only or unsaved custom prompt',
+      (WidgetTester tester) async {
+    _setMockStorage(const {});
+    final mockClient = MockClient((request) async {
+      return _geminiSuccessResponse('ok');
+    });
+    const repository = SettingsRepository();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(
+          httpClient: mockClient,
+          settingsRepository: repository,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Gemini API Key'),
+      'valid-api-key',
+    );
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (w) =>
+            w is TextField &&
+            w.decoration?.hintText == 'ここにカスタムプロンプトを入力...',
+      ),
+      '   ',
+    );
+    await tester.ensureVisible(find.text('Save API Key'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save API Key'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('API Keyを確認し、保存しました'), findsOneWidget);
+    expect(await repository.readApiKey(), 'valid-api-key');
+    expect(await repository.readCustomPrompt(), isNull);
+  });
+
+  testWidgets(
+      'SettingsPage Save API Key preserves existing custom prompt when prompt field has unsaved edits',
+      (WidgetTester tester) async {
+    _setMockStorage(const {
+      'gemini_api_key': 'old-key',
+      'custom_initial_prompt': '保存済みプロンプト',
+    });
+    final mockClient = MockClient((request) async {
+      return _geminiSuccessResponse('ok');
+    });
+    const repository = SettingsRepository();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(
+          httpClient: mockClient,
+          settingsRepository: repository,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Gemini API Key'),
+      'updated-api-key',
+    );
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (w) =>
+            w is TextField &&
+            w.decoration?.hintText == 'ここにカスタムプロンプトを入力...',
+      ),
+      '未保存の編集プロンプト',
+    );
+    await tester.ensureVisible(find.text('Save API Key'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save API Key'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('API Keyを確認し、保存しました'), findsOneWidget);
+    expect(await repository.readApiKey(), 'updated-api-key');
+    expect(await repository.readCustomPrompt(), '保存済みプロンプト');
+  });
+
+  testWidgets(
+      'SettingsPage custom prompt reset does not call setState if disposed during async delete',
+      (WidgetTester tester) async {
+    _setMockStorage(const {
+      'gemini_api_key': 'test-key',
+      'custom_initial_prompt': '保存済みプロンプト',
+    });
+    final deleteCompleter = Completer<void>();
+    final repository = _DelayedDeleteSettingsRepository(deleteCompleter);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsPage(settingsRepository: repository),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('リセット'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('リセット'));
+    await tester.pump();
+
+    // Dispose SettingsPage while deleteCustomPrompt() is still pending.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    deleteCompleter.complete();
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'HomePage _generateAltText syncs _customPrompt so user message, button state, and sent prompt always match',
+      (WidgetTester tester) async {
+    final generateBodies = <String>[];
+    final mockClient = MockClient((request) async {
+      if (_isUploadRequest(request)) {
+        return _filesUploadSuccessResponse();
+      }
+      if (_isDeleteRequest(request)) {
+        return http.Response('{}', 200);
+      }
+      if (_isGenerateRequest(request)) {
+        generateBodies.add(request.body);
+        return _geminiSuccessResponse('生成されたAlt ${generateBodies.length}');
+      }
+      return http.Response('{}', 200);
+    });
+
+    // 1. Start with no custom prompt -> button shows default label.
+    await _pumpHomeWithSelectedImage(tester, httpClient: mockClient);
+    expect(find.text('Altテキストを生成'), findsOneWidget);
+
+    // 2. Custom prompt is written to storage before tapping generate.
+    _setMockStorage(const {
+      'gemini_api_key': 'test-key',
+      'custom_initial_prompt': '10文字以内で説明して',
+    });
+    await tester.tap(find.text('Altテキストを生成'));
+    await tester.pumpAndSettle();
+
+    expect(generateBodies, hasLength(1));
+    expect(generateBodies[0], contains('10文字以内で説明して'));
+    expect(find.text('カスタム指示を実行中...'), findsOneWidget);
+    expect(find.text('画像の代替テキストを生成中...'), findsNothing);
+
+    // Reset and re-pick image to verify _customPrompt cache synced to custom prompt.
+    await tester.tap(find.byTooltip('リセット'));
+    await tester.pumpAndSettle();
+    await _selectTestImage(tester);
+    expect(find.text('指示を実行'), findsOneWidget);
+    expect(find.text('Altテキストを生成'), findsNothing);
+
+    // 3. Custom prompt is removed from storage before generating again.
+    _setMockStorage(const {'gemini_api_key': 'test-key'});
+    await tester.tap(find.text('指示を実行'));
+    await tester.pumpAndSettle();
+
+    expect(generateBodies, hasLength(2));
+    expect(generateBodies[1], contains(AppConfig.initialPromptDefault));
+    expect(generateBodies[1], isNot(contains('10文字以内で説明して')));
+    expect(find.text('画像の代替テキストを生成中...'), findsOneWidget);
+    expect(find.text('カスタム指示を実行中...'), findsNothing);
+
+    // 4. Resetting and picking a new image reflects the synced null _customPrompt cache.
+    await tester.tap(find.byTooltip('リセット'));
+    await tester.pumpAndSettle();
+    await _selectTestImage(tester);
+    expect(find.text('Altテキストを生成'), findsOneWidget);
+    expect(find.text('指示を実行'), findsNothing);
   });
 
   testWidgets(
