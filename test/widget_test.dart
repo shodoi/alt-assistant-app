@@ -218,7 +218,7 @@ bool _isUploadRequest(http.BaseRequest request) =>
 
 bool _isGenerateRequest(http.BaseRequest request) =>
     request.method == 'POST' &&
-    request.url.path.endsWith('/models/gemini-4-hydrogen:generateContent');
+    request.url.path.endsWith('/models/gemini-helium:generateContent');
 
 bool _isDeleteRequest(http.BaseRequest request) =>
     request.method == 'DELETE' && request.url.path.startsWith('/v1beta/files/');
@@ -260,7 +260,7 @@ void main() {
   });
 
   testWidgets(
-      'SettingsPage hides model priority UI and shows gemini-4-hydrogen read-only',
+      'SettingsPage hides model priority UI and shows gemini-helium read-only',
       (WidgetTester tester) async {
     _setMockStorage();
 
@@ -271,11 +271,11 @@ void main() {
     expect(find.text('ドラッグ＆ドロップで並べ替え'), findsNothing);
     expect(find.text('モデル順を保存'), findsNothing);
     expect(find.text('デフォルトに戻す'), findsNothing);
-    expect(find.text('gemini-4-hydrogen'), findsOneWidget);
+    expect(find.text('gemini-helium'), findsOneWidget);
   });
 
   testWidgets(
-      'SettingsPage validates API key once against gemini-4-hydrogen and ignores legacy model_order',
+      'SettingsPage validates API key once against gemini-helium and ignores legacy model_order',
       (WidgetTester tester) async {
     _setMockStorage(const {'model_order': '["gemini-3.1-pro"]'});
 
@@ -298,7 +298,7 @@ void main() {
     expect(requestedUris, hasLength(1));
     expect(
       requestedUris.single.path,
-      endsWith('/models/gemini-4-hydrogen:generateContent'),
+      endsWith('/models/gemini-helium:generateContent'),
     );
     expect(find.text('API キーを確認し、保存しました'), findsOneWidget);
   });

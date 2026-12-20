@@ -1,6 +1,6 @@
 # 要件・現行仕様書: Alt 生成くん (Alt Assistant App)
 
-> 本ドキュメントは現行実装（`gemini-4-hydrogen` / Android 専用 / ネイティブ Lossy WebP 正規化 / Gemini Files API 連携 / 悪通信耐性強化後）に合わせて更新された仕様書です。用語は [GLOSSARY.md](../GLOSSARY.md) に準拠しています。
+> 本ドキュメントは現行実装（`gemini-helium` / Android 専用 / ネイティブ Lossy WebP 正規化 / Gemini Files API 連携 / 悪通信耐性強化後）に合わせて更新された仕様書です。用語は [GLOSSARY.md](../GLOSSARY.md) に準拠しています。
 
 ## 1. プロジェクト概要
 
@@ -9,7 +9,7 @@
 ## 2. 技術要件
 
 - **プラットフォーム**: Flutter (Dart) + Kotlin（Android 専用・リリースビルドは `arm64-v8a` 単一 ABI、R8 縮小・難読化・Dart デバッグシンボル分離）
-- **AI モデル**: `gemini-4-hydrogen`（`AppConfig.modelName`）
+- **AI モデル**: `gemini-helium`（`AppConfig.modelName`）
 - **主要ライブラリ / ネイティブ構成**:
   - `image_picker`: ギャラリー選択およびカメラ撮影による**元画像**の取得
   - Android ネイティブ `ImageNormalizer`（`MethodChannel`: `com.example.my_alt_generator/image_normalizer` / `androidx.exifinterface:exifinterface`）: **元画像**から回転補正・長辺 `1536px` 以下への縮小・Lossy WebP（品質 `80`）化・EXIF/XMP/ICC 等メタデータ完全除去を一発で行い、**アップロード用画像**（`image/webp`）を生成
@@ -66,4 +66,4 @@
 - **エラー耐性と機密保護**: エラーは 6 区分（タイムアウト / 通信エラー / API キー無効 / サーバー混雑 / 安全性ポリシー / その他）へ分類して日本語で案内し、技術詳細内の API キー等の機密情報はマスクする。
 - **プライバシー・メタデータ分離**: アップロード用画像バイナリには EXIF 等のメタデータを残さず、将来のメタデータ活用時は元画像からのテキスト抽出として責務分離する（`docs/adr/` 参照）。
 - **初期 MVP メモからの主な変更点**:
-  - 初期 MVP 案では `gemini-2.5-flash`、ギャラリー選択のみ、画像選択直後の自動生成、英語固定プロンプトを想定していたが、現行実装では `gemini-4-hydrogen`・カメラ撮影対応・明示的な生成ボタンとカスタム初期プロンプト・Android ネイティブ WebP 正規化・Files API / Cronet 連携を採用している。
+  - 初期 MVP 案では `gemini-2.5-flash`、ギャラリー選択のみ、画像選択直後の自動生成、英語固定プロンプトを想定していたが、現行実装では `gemini-helium`・カメラ撮影対応・明示的な生成ボタンとカスタム初期プロンプト・Android ネイティブ WebP 正規化・Files API / Cronet 連携を採用している。
